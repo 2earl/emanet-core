@@ -189,7 +189,8 @@ describe('from delivery to payout', () => {
     });
     expect(await balanceOf(`120.${b.id}`)).toBe(1_800_000);
 
-    // A pays: the payout still waits, because B's case set it.
+    // A pays. The payout was priced on B's case, but A's paid fee (10,000 ₺) already covers the
+    // agent's 7,500 ₺: the agent doesn't wait for B.
     unwrap(
       await recordReceipt(
         db(),
@@ -205,9 +206,12 @@ describe('from delivery to payout', () => {
         T0 + DAYS(5),
       ),
     );
-    expect(await orderPayout(db(), 'staff-1', delivery.payout.id, T0 + DAYS(5))).toMatchObject({
-      error: 'payout_not_ready',
-    });
+    expect(
+      await db()
+        .prepare('SELECT status FROM payouts WHERE id = ?')
+        .bind(delivery.payout.id)
+        .first<{ status: string }>(),
+    ).toEqual({ status: 'ready' });
 
     // B pays in two parts; the second completes the invoice and readies the payout.
     const part = unwrap(

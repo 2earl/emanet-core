@@ -144,10 +144,13 @@ import {
   listPartners,
   listPayouts,
   partnerDetail,
+  releaseCustody,
   resolveIdentity,
   reviewDetail,
+  searchVehicles,
   uninvoiced,
   updatePartner,
+  vehicleDetail,
 } from './control';
 import {
   confirmEmailCode,
@@ -1963,9 +1966,24 @@ export class ControlApi extends WorkerEntrypoint<Env> {
   async resolveIdentity(
     staffId: string,
     reviewId: string,
-    decision: { action: 'accept'; vin?: string } | { action: 'reject'; reason: string },
+    decision:
+      { action: 'accept'; vin?: string; reason?: string } | { action: 'reject'; reason: string },
   ) {
     return resolveIdentity(this.env.DB, staffId, reviewId, decision, now());
+  }
+
+  /** Vehicles by plate or chassis number (or the latest changed), with every creditor's case. */
+  async vehicles(query = '') {
+    return ok(await searchVehicles(this.env.DB, query));
+  }
+
+  async vehicle(vehicleId: string) {
+    return vehicleDetail(this.env.DB, vehicleId);
+  }
+
+  /** The vehicle has left the custodian car park: agents may look for it again. */
+  async releaseCustody(staffId: string, vehicleId: string, reason: string) {
+    return releaseCustody(this.env.DB, staffId, vehicleId, reason, now());
   }
 
   async payoutRule() {

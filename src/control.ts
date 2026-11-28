@@ -1,10 +1,12 @@
 /**
  * What 2earl staff see and decide in Emanet Merkez (docs/DESIGN.md §7), beyond the writes in
- * cases.ts, claims.ts and ledger.ts: lists for the console, and the identity reviews that hold a
- * case back from agents (a missing VIN, a plate on another vehicle, a plate change).
+ * cases.ts, claims.ts and ledger.ts: lists for the console, the identity reviews that hold a
+ * case back from agents (a missing VIN, a plate on another vehicle, a plate change, a vehicle
+ * already in custody), and the vehicles themselves with every creditor's case on them.
  */
 import { auditStatement, outboxStatement } from './audit';
-import { normalizeVin } from './normalize';
+import { custodyReview, reviewStatement } from './cases';
+import { normalizePlate, normalizeVin } from './normalize';
 import { fail, newId, ok, type Result } from './result';
 
 export interface PartnerRow {
@@ -102,13 +104,25 @@ export async function listPayouts(db: D1Database, status: string | null): Promis
       `SELECT p.id, p.agent_id, a.legal_name, p.case_id, p.gross_kurus, p.withholding_kurus,
          p.net_kurus, p.status, p.ordered_by, p.approved_by, p.confirmed_by, p.bank_ref, p.iban,
          (p.iban IS NOT NULL AND (p.iban IS NOT a.iban OR a.iban_verified_at IS NULL)) AS iban_changed,
-         p.created_at, p.updated_at
+         p.created_at, p.updated_at, p.vehicle_id,
+         (SELECT plate FROM vehicle_plates vp WHERE vp.vehicle_id = p.vehicle_id
+            ORDER BY vp.valid_to IS NULL DESC, vp.valid_from DESC LIMIT 1) AS plate,
+         -- The creditors billed for this delivery (one payout, one or more cases: DESIGN §4.3),
+         -- and which of them have paid the invoice holding their case.
+         (SELECT json_group_array(json_object('legal_name', pa.legal_name, 'fee_kurus', c.fee_kurus,
+             'paid', EXISTS (SELECT 1 FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id
+                             WHERE il.case_id = c.id AND i.status = 'paid')))
+            FROM cases c JOIN partners pa ON pa.id = c.partner_id
+            WHERE c.vehicle_id = p.vehicle_id AND c.status = 'delivered' AND c.delivered_at = p.created_at) AS creditors
        FROM payouts p LEFT JOIN agents a ON a.user_id = p.agent_id
        WHERE (? IS NULL OR p.status = ?) ORDER BY p.created_at DESC LIMIT 500`,
     )
     .bind(status, status)
-    .all();
-  return results;
+    .all<Record<string, unknown> & { creditors: string | null }>();
+  return results.map((row) => ({
+    ...row,
+    creditors: JSON.parse(row.creditors ?? '[]') as unknown[],
+  }));
 }
 
 export async function listInvoices(db: D1Database, partnerId: string | null): Promise<unknown[]> {
@@ -157,6 +171,11 @@ export interface ReviewDetail {
   cases?: unknown[];
   /** For deliveries: what to look at twice before confirming (docs/DESIGN.md §6, anti-fraud). */
   signals?: DeliverySignals;
+  /** For a vehicle in custody: since when, and the deliveries that put it there. */
+  custody?: {
+    since: number | null;
+    deliveries: { legal_name: string; external_ref: string; delivered_at: number }[];
+  };
 }
 
 export interface DeliverySignals {
@@ -282,24 +301,235 @@ export async function reviewDetail(
     )
     .bind(row.vehicle_id)
     .first();
+  let custody: ReviewDetail['custody'];
+  if (item.kind === 'in_custody') {
+    const [since, deliveries] = await Promise.all([
+      db
+        .prepare('SELECT custody_since FROM vehicles WHERE id = ?')
+        .bind(row.vehicle_id)
+        .first<{ custody_since: number | null }>(),
+      db
+        .prepare(
+          `SELECT p.legal_name, c.external_ref, c.delivered_at FROM cases c
+           JOIN partners p ON p.id = c.partner_id
+           WHERE c.vehicle_id = ? AND c.status = 'delivered' ORDER BY c.delivered_at DESC LIMIT 20`,
+        )
+        .bind(row.vehicle_id)
+        .all<{ legal_name: string; external_ref: string; delivered_at: number }>(),
+    ]);
+    custody = { since: since?.custody_since ?? null, deliveries: deliveries.results };
+  }
   return ok({
     item: base,
     case: { ...row, vehicle_snapshot: JSON.parse(row.vehicle_snapshot) as unknown },
     vehicle,
+    ...(custody ? { custody } : {}),
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Vehicles, for staff: one row per physical vehicle with every creditor's case on it.
+
+export interface VehicleRow {
+  id: string;
+  vin: string | null;
+  make: string;
+  model: string;
+  year: number | null;
+  colour: string | null;
+  plate: string | null;
+  custody_since: number | null;
+  open_cases: number;
+  waiting_cases: number;
+  claimed: number;
+  last_change: number;
+}
+
+const VEHICLE_ROW = `SELECT v.id, v.vin, v.make, v.model, v.year, v.colour, v.custody_since,
+    (SELECT plate FROM vehicle_plates vp WHERE vp.vehicle_id = v.id
+       ORDER BY vp.valid_to IS NULL DESC, vp.valid_from DESC LIMIT 1) AS plate,
+    (SELECT count(*) FROM cases c WHERE c.vehicle_id = v.id AND c.status = 'active') AS open_cases,
+    (SELECT count(*) FROM cases c WHERE c.vehicle_id = v.id AND c.status = 'pending_identity') AS waiting_cases,
+    EXISTS (SELECT 1 FROM claims cl WHERE cl.vehicle_id = v.id AND cl.closed_at IS NULL) AS claimed,
+    max(v.updated_at, ifnull((SELECT max(c.updated_at) FROM cases c WHERE c.vehicle_id = v.id), 0)) AS last_change
+  FROM vehicles v`;
+
+/**
+ * Vehicles by plate (current or earlier) or chassis number, exact after normalising; with no
+ * query, the most recently changed. Staff see every creditor's case; partners never do.
+ */
+export async function searchVehicles(db: D1Database, query: string): Promise<VehicleRow[]> {
+  const q = typeof query === 'string' ? query.trim().slice(0, 40) : '';
+  if (!q) {
+    const { results } = await db
+      .prepare(`${VEHICLE_ROW} ORDER BY last_change DESC LIMIT 50`)
+      .all<VehicleRow>();
+    return results;
+  }
+  const plate = normalizePlate(q);
+  const vin = normalizeVin(q);
+  const { results } = await db
+    .prepare(
+      `${VEHICLE_ROW}
+       WHERE v.id IN (SELECT vehicle_id FROM vehicle_plates WHERE plate = ?)
+          OR v.vin = ? OR (length(?) >= 6 AND v.vin LIKE '%' || ?)
+       ORDER BY last_change DESC LIMIT 25`,
+    )
+    .bind(plate ?? '', vin ?? '', q.toUpperCase(), q.toUpperCase())
+    .all<VehicleRow>();
+  return results;
+}
+
+export interface VehicleDetail {
+  vehicle: VehicleRow;
+  plates: { plate: string; valid_from: number; valid_to: number | null }[];
+  cases: {
+    id: string;
+    partner_id: string;
+    legal_name: string;
+    external_ref: string;
+    status: string;
+    fee_kurus: number;
+    created_at: number;
+    expires_at: number;
+    delivered_at: number | null;
+    closed_reason: string | null;
+    review_id: string | null;
+    review_kind: string | null;
+  }[];
+  claims: {
+    id: string;
+    agent_name: string | null;
+    state: string;
+    claimed_at: number;
+    expires_at: number;
+    closed_at: number | null;
+    close_reason: string | null;
+    review_id: string | null;
+  }[];
+  payouts: { id: string; status: string; gross_kurus: number; created_at: number }[];
+}
+
+export async function vehicleDetail(
+  db: D1Database,
+  vehicleId: string,
+): Promise<Result<VehicleDetail>> {
+  const vehicle = await db
+    .prepare(`${VEHICLE_ROW} WHERE v.id = ?`)
+    .bind(vehicleId)
+    .first<VehicleRow>();
+  if (!vehicle) return fail('not_found');
+  const [plates, cases, claims, payouts] = await Promise.all([
+    db
+      .prepare(
+        'SELECT plate, valid_from, valid_to FROM vehicle_plates WHERE vehicle_id = ? ORDER BY valid_from DESC',
+      )
+      .bind(vehicleId)
+      .all<VehicleDetail['plates'][number]>(),
+    db
+      .prepare(
+        `SELECT c.id, c.partner_id, p.legal_name, c.external_ref, c.status, c.fee_kurus, c.created_at,
+           c.expires_at, c.delivered_at, c.closed_reason,
+           (SELECT r.id FROM review_items r WHERE r.subject_id = c.id AND r.status = 'open' LIMIT 1) AS review_id,
+           (SELECT r.kind FROM review_items r WHERE r.subject_id = c.id AND r.status = 'open' LIMIT 1) AS review_kind
+         FROM cases c JOIN partners p ON p.id = c.partner_id
+         WHERE c.vehicle_id = ? ORDER BY c.created_at DESC LIMIT 100`,
+      )
+      .bind(vehicleId)
+      .all<VehicleDetail['cases'][number]>(),
+    db
+      .prepare(
+        `SELECT cl.id, a.legal_name AS agent_name, cl.state, cl.claimed_at, cl.expires_at, cl.closed_at,
+           cl.close_reason,
+           (SELECT r.id FROM review_items r WHERE r.subject_id = cl.id AND r.kind = 'delivery' AND r.status = 'open') AS review_id
+         FROM claims cl LEFT JOIN agents a ON a.user_id = cl.agent_id
+         WHERE cl.vehicle_id = ? ORDER BY cl.claimed_at DESC LIMIT 50`,
+      )
+      .bind(vehicleId)
+      .all<VehicleDetail['claims'][number]>(),
+    db
+      .prepare(
+        'SELECT id, status, gross_kurus, created_at FROM payouts WHERE vehicle_id = ? ORDER BY created_at DESC',
+      )
+      .bind(vehicleId)
+      .all<VehicleDetail['payouts'][number]>(),
+  ]);
+  return ok({
+    vehicle,
+    plates: plates.results,
+    cases: cases.results,
+    claims: claims.results,
+    payouts: payouts.results,
+  });
+}
+
+/**
+ * Staff say a vehicle has left the custodian car park (released to its owner, sold at auction,
+ * moved under another order): agents may look for it again. Every case that waited only because
+ * of custody goes to agents; one still waiting for another check keeps waiting for it.
+ */
+export async function releaseCustody(
+  db: D1Database,
+  staffId: string,
+  vehicleId: string,
+  reason: string,
+  at: number,
+): Promise<Result<{ cases: number }>> {
+  const why = typeof reason === 'string' ? reason.trim() : '';
+  if (!why || why.length > 200) return fail('invalid_reason');
+  const vehicle = await db
+    .prepare('SELECT custody_since FROM vehicles WHERE id = ?')
+    .bind(vehicleId)
+    .first<{ custody_since: number | null }>();
+  if (!vehicle) return fail('not_found');
+  if (vehicle.custody_since === null) return fail('not_in_custody');
+  const results = await db.batch([
+    db
+      .prepare(
+        'UPDATE vehicles SET custody_since = NULL, updated_at = ? WHERE id = ? AND custody_since IS NOT NULL',
+      )
+      .bind(at, vehicleId),
+    db
+      .prepare(
+        `UPDATE cases SET status = 'active', updated_at = ?
+         WHERE vehicle_id = ? AND status = 'pending_identity'
+           AND EXISTS (SELECT 1 FROM review_items r WHERE r.subject_id = cases.id
+                       AND r.kind = 'in_custody' AND r.status = 'open')
+           AND NOT EXISTS (SELECT 1 FROM review_items r WHERE r.subject_id = cases.id
+                           AND r.kind != 'in_custody' AND r.status = 'open')`,
+      )
+      .bind(at, vehicleId),
+    db
+      .prepare(
+        `UPDATE review_items SET status = 'resolved', resolved_by = ?, resolved_at = ?
+         WHERE kind = 'in_custody' AND status = 'open'
+           AND subject_id IN (SELECT id FROM cases WHERE vehicle_id = ?)`,
+      )
+      .bind(staffId, at, vehicleId),
+    auditStatement(db, at, `staff:${staffId}`, 'vehicle.left_custody', `vehicle:${vehicleId}`, {
+      reason: why,
+      custody_since: vehicle.custody_since,
+    }),
+  ]);
+  if (results[0]?.meta.changes !== 1) return fail('conflict_retry');
+  return ok({ cases: results[1]?.meta.changes ?? 0 });
 }
 
 /**
  * Staff settle an identity review.
  * - accept: the partner's account is right. The plate moves to the case's vehicle (closing it on
- *   any other); a missing VIN is set from `vin`, joining the vehicle that already has it.
+ *   any other); a missing VIN is set from `vin`, joining the vehicle that already has it. If that
+ *   vehicle is in custody, the case waits for the custody decision next.
+ *   For a vehicle in custody, accept means it has left the car park (`reason` says how staff
+ *   know): see releaseCustody.
  * - reject: the case is closed as withdrawn and the partner told why.
  */
 export async function resolveIdentity(
   db: D1Database,
   staffId: string,
   reviewId: string,
-  decision: { action: 'accept'; vin?: string } | { action: 'reject'; reason: string },
+  decision:
+    { action: 'accept'; vin?: string; reason?: string } | { action: 'reject'; reason: string },
   at: number,
 ): Promise<Result<{ case_status: string }>> {
   const item = await db
@@ -321,6 +551,15 @@ export async function resolveIdentity(
       status: string;
     }>();
   if (kase?.status !== 'pending_identity') return fail('case_not_pending');
+  if (item.kind === 'in_custody' && decision.action === 'accept') {
+    const released = await releaseCustody(db, staffId, kase.vehicle_id, decision.reason ?? '', at);
+    if (!released.ok) return released;
+    const after = await db
+      .prepare('SELECT status FROM cases WHERE id = ?')
+      .bind(kase.id)
+      .first<{ status: string }>();
+    return ok({ case_status: after?.status ?? 'active' });
+  }
   const resolve = db
     .prepare(
       `UPDATE review_items SET status = 'resolved', resolved_by = ?, resolved_at = ? WHERE id = ?`,
@@ -335,8 +574,17 @@ export async function resolveIdentity(
         .prepare(
           `UPDATE cases SET status = 'withdrawn', closed_reason = ?, updated_at = ? WHERE id = ?`,
         )
-        .bind(`identity rejected: ${reason}`, at, kase.id),
-      resolve,
+        .bind(
+          `${item.kind === 'in_custody' ? 'in custody' : 'identity rejected'}: ${reason}`,
+          at,
+          kase.id,
+        ),
+      // The case is closed: nothing else about it is left to check.
+      db
+        .prepare(
+          `UPDATE review_items SET status = 'resolved', resolved_by = ?, resolved_at = ? WHERE subject_id = ? AND status = 'open'`,
+        )
+        .bind(staffId, at, kase.id),
       outboxStatement(db, at, kase.partner_id, 'case.rejected', {
         case_id: kase.id,
         external_ref: kase.external_ref,
@@ -419,10 +667,13 @@ export async function resolveIdentity(
         .bind(vehicleId, snapshot.plate, at),
     );
   }
+  // Known now, the vehicle may be one already in a custodian car park: then custody is next.
+  const custody = await custodyReview(db, vehicleId);
+  const status = custody ? 'pending_identity' : 'active';
   statements.push(
     db
-      .prepare(`UPDATE cases SET vehicle_id = ?, status = 'active', updated_at = ? WHERE id = ?`)
-      .bind(vehicleId, at, kase.id),
+      .prepare(`UPDATE cases SET vehicle_id = ?, status = ?, updated_at = ? WHERE id = ?`)
+      .bind(vehicleId, status, at, kase.id),
     resolve,
     // Other reviews of the same case are settled by the same decision.
     db
@@ -430,8 +681,10 @@ export async function resolveIdentity(
         `UPDATE review_items SET status = 'resolved', resolved_by = ?, resolved_at = ? WHERE subject_id = ? AND status = 'open'`,
       )
       .bind(staffId, at, kase.id),
+    ...(custody ? [reviewStatement(db, custody.kind, kase.id, custody.detail, at)] : []),
     auditStatement(db, at, `staff:${staffId}`, 'identity.accepted', `case:${kase.id}`, {
       vehicle: vehicleId,
+      ...(custody ? { in_custody: true } : {}),
     }),
   );
   try {
@@ -443,7 +696,7 @@ export async function resolveIdentity(
     }
     throw error;
   }
-  return ok({ case_status: 'active' });
+  return ok({ case_status: status });
 }
 
 /** Partner details staff keep up to date: tax data for invoices, the re-confirm window. */

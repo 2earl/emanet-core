@@ -141,7 +141,9 @@ describe('cases', () => {
       .bind(conflict.id, changed.id)
       .all<{ kind: string; detail: string }>();
     expect(
-      results.map((r) => [r.kind, (JSON.parse(r.detail) as { reason: string }).reason]),
+      results
+        .map((r) => [r.kind, (JSON.parse(r.detail) as { reason: string }).reason])
+        .sort((x, y) => String(y[1]).localeCompare(String(x[1]))),
     ).toEqual([
       ['plate_conflict', 'plate_on_other_vehicle'],
       ['plate_conflict', 'plate_change'],

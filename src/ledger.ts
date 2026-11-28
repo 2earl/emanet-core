@@ -8,8 +8,8 @@
  * 1. Staff confirm the delivery: the cases are delivered, the agent's fee is owed (cost 740, owed
  *    to the agent 320, withholding 360).
  * 2. Staff invoice the partner: receivable 120, sales 600, VAT charged 391.
- * 3. The partner pays: bank 102 against the receivable. A fully paid invoice makes the payouts
- *    for its cases ready.
+ * 3. The partner pays: bank 102 against the receivable. The payout is ready once the invoice of
+ *    the case it was priced on is paid, or once the paid fees of the delivery's cases cover it.
  * 4. Staff order the payout (a second admin approves large ones) and record the bank's reference:
  *    the debt to the agent is settled from the bank.
  *
@@ -636,16 +636,29 @@ export async function recordReceipt(
            WHERE id = ? AND status = 'issued'`,
         )
         .bind(receipt.amountKurus, receipt.amountKurus, receipt.invoiceId),
-      // Decided by what the invoice is once this receipt is in, not by what was read before the
+      // Decided by what the invoices are once this receipt is in, not by what was read before the
       // batch: two part payments arriving together still release the payouts.
+      //
+      // One delivery can bill several creditors and pays the agent once (DESIGN §4.3). The payout
+      // is ready when the invoice of the case it was priced on is paid, or as soon as the paid
+      // fees of that delivery's cases cover it: the agent doesn't wait for the slowest creditor,
+      // and 2earl never pays out more than it has been paid for that vehicle.
       db
         .prepare(
           `UPDATE payouts SET status = 'ready', updated_at = ?
            WHERE status = 'awaiting_receipt'
-             AND case_id IN (SELECT case_id FROM invoice_lines WHERE invoice_id = ?)
-             AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'paid')`,
+             AND vehicle_id IN (SELECT c.vehicle_id FROM invoice_lines il JOIN cases c ON c.id = il.case_id
+                                WHERE il.invoice_id = ?)
+             AND (
+               EXISTS (SELECT 1 FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id
+                       WHERE il.case_id = payouts.case_id AND i.status = 'paid')
+               OR (SELECT ifnull(sum(c.fee_kurus), 0) FROM cases c
+                   WHERE c.vehicle_id = payouts.vehicle_id AND c.status = 'delivered'
+                     AND c.delivered_at = payouts.created_at
+                     AND EXISTS (SELECT 1 FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id
+                                 WHERE il.case_id = c.id AND i.status = 'paid')) >= payouts.gross_kurus)`,
         )
-        .bind(at, receipt.invoiceId, receipt.invoiceId),
+        .bind(at, receipt.invoiceId),
     );
   }
   try {
