@@ -325,6 +325,19 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
     return myInvitationRequest(this.env.DB, userId);
   }
 
+  /**
+   * Whether this person has an Emanet Saha account (applying, active or suspended), so a single
+   * sign-in on emanet.dev can take them there. Only ever asked about the signed-in person.
+   */
+  async isAgent(userId: string) {
+    const row = await this.env.DB.prepare(
+      `SELECT 1 AS yes FROM agents WHERE user_id = ? AND status != 'banned'`,
+    )
+      .bind(userId)
+      .first();
+    return ok(row !== null);
+  }
+
   async onboarding(onboardingId: string, userId: string) {
     return onboardingForUser(this.env.DB, onboardingId, userId, now());
   }
@@ -1294,9 +1307,17 @@ export class ControlApi extends WorkerEntrypoint<Env> {
   }
 
   async reviewQueue(limit = 100) {
+    // The plate each item is about, so the queue can be read at a glance: a case's (as the
+    // partner sent it) or a delivery's claimed vehicle.
     const { results } = await this.env.DB.prepare(
-      `SELECT id, kind, subject_id, detail, created_at FROM review_items
-       WHERE status = 'open' ORDER BY created_at LIMIT ?`,
+      `SELECT r.id, r.kind, r.subject_id, r.detail, r.created_at,
+         CASE WHEN r.kind = 'delivery'
+           THEN (SELECT vp.plate FROM claims cl JOIN vehicle_plates vp
+                   ON vp.vehicle_id = cl.vehicle_id AND vp.valid_to IS NULL WHERE cl.id = r.subject_id)
+           ELSE (SELECT json_extract(c.vehicle_snapshot, '$.plate') FROM cases c WHERE c.id = r.subject_id)
+         END AS plate
+       FROM review_items r
+       WHERE r.status = 'open' ORDER BY r.created_at LIMIT ?`,
     )
       .bind(Math.min(Math.max(limit, 1), 500))
       .all();
