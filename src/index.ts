@@ -144,10 +144,13 @@ import {
   listPartners,
   listPayouts,
   partnerDetail,
+  releaseCustody,
   resolveIdentity,
   reviewDetail,
+  searchVehicles,
   uninvoiced,
   updatePartner,
+  vehicleDetail,
 } from './control';
 import {
   confirmEmailCode,
@@ -261,6 +264,7 @@ const INTEGRATION_ACTIONS: readonly string[] = [
   'webhook_created',
   'webhook_deleted',
   'webhook_enabled',
+  'webhook_secret_rolled',
 ];
 
 /** An app tells the core something failed: a route's pattern and an error's name, never data. */
@@ -1963,9 +1967,43 @@ export class ControlApi extends WorkerEntrypoint<Env> {
   async resolveIdentity(
     staffId: string,
     reviewId: string,
-    decision: { action: 'accept'; vin?: string } | { action: 'reject'; reason: string },
+    decision:
+      { action: 'accept'; vin?: string; reason?: string } | { action: 'reject'; reason: string },
   ) {
     return resolveIdentity(this.env.DB, staffId, reviewId, decision, now());
+  }
+
+  /**
+   * Vehicles by plate or chassis number (or the latest changed), with every creditor's case. A
+   * plate is personal data: who looked one up is recorded, as on the Privacy page.
+   */
+  async vehicles(staffId: string, query = '') {
+    const rows = await searchVehicles(this.env.DB, query);
+    if (query.trim()) {
+      await auditStatement(this.env.DB, now(), `staff:${staffId}`, 'staff.viewed', 'vehicles', {
+        found: rows.length,
+      }).run();
+    }
+    return ok(rows);
+  }
+
+  async vehicle(staffId: string, vehicleId: string) {
+    const result = await vehicleDetail(this.env.DB, vehicleId);
+    if (result.ok) {
+      await auditStatement(
+        this.env.DB,
+        now(),
+        `staff:${staffId}`,
+        'staff.viewed',
+        `vehicle:${vehicleId}`,
+      ).run();
+    }
+    return result;
+  }
+
+  /** The vehicle has left the custodian car park: agents may look for it again. */
+  async releaseCustody(staffId: string, vehicleId: string, reason: string) {
+    return releaseCustody(this.env.DB, staffId, vehicleId, reason, now());
   }
 
   async payoutRule() {

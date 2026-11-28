@@ -465,9 +465,33 @@ export async function listCases(
   });
 }
 
+export type IdentityReview = {
+  kind: 'plate_conflict' | 'missing_vin' | 'in_custody';
+  detail: Record<string, unknown>;
+};
+
+/**
+ * The review a case needs when its vehicle is in a custodian car park: agents can't look for it
+ * there, so staff decide whether it has left (search again) or not (close the case). Null when
+ * the vehicle is free.
+ */
+export async function custodyReview(
+  db: D1Database,
+  vehicleId: string,
+): Promise<IdentityReview | null> {
+  const row = await db
+    .prepare('SELECT custody_since FROM vehicles WHERE id = ?')
+    .bind(vehicleId)
+    .first<{ custody_since: number | null }>();
+  return row?.custody_since
+    ? { kind: 'in_custody', detail: { custody_since: row.custody_since } }
+    : null;
+}
+
 /**
  * Finds or creates the vehicle a case is about, and says whether the case can go to agents now or
- * must wait for staff (a missing VIN, a plate on another vehicle, a plate change).
+ * must wait for staff (a missing VIN, a plate on another vehicle, a plate change, a vehicle that
+ * is already in custody).
  */
 async function resolveVehicle(
   db: D1Database,
@@ -478,7 +502,7 @@ async function resolveVehicle(
 ): Promise<{
   vehicleId: string;
   statements: D1PreparedStatement[];
-  review: { kind: 'plate_conflict' | 'missing_vin'; detail: Record<string, unknown> } | null;
+  review: IdentityReview | null;
 }> {
   const holder = await db
     .prepare('SELECT vehicle_id FROM vehicle_plates WHERE plate = ? AND valid_to IS NULL')
@@ -558,7 +582,7 @@ async function resolveVehicle(
   return {
     vehicleId: vehicle.id,
     statements: current ? [] : [insertPlate(vehicle.id)],
-    review: null,
+    review: await custodyReview(db, vehicle.id),
   };
 }
 
@@ -681,6 +705,13 @@ export async function upsertCase(
           reviewStatement(db, resolved.review.kind, caseId, resolved.review.detail, at),
         );
       }
+    } else if (status === 'active' && existing.status !== 'active') {
+      // A closed case sent again (expired, withdrawn): its vehicle may have reached custody since.
+      const custody = await custodyReview(db, vehicleId);
+      if (custody) {
+        status = 'pending_identity';
+        statements.push(reviewStatement(db, custody.kind, caseId, custody.detail, at));
+      }
     }
     statements.push(
       db
@@ -798,9 +829,9 @@ async function inDeliveryReview(db: D1Database, caseId: string): Promise<boolean
   return row !== null;
 }
 
-function reviewStatement(
+export function reviewStatement(
   db: D1Database,
-  kind: 'plate_conflict' | 'missing_vin',
+  kind: IdentityReview['kind'],
   caseId: string,
   detail: Record<string, unknown>,
   at: number,

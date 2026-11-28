@@ -245,6 +245,17 @@ The vehicle is one row and the claims are separate cases:
 - **No existence oracle.** When partner B adds a VIN that partner A already has, B gets exactly the
   response it would get for a new vehicle. Telling B that another creditor is chasing the same
   vehicle would itself leak a customer secret.
+- **The agent's payout is ready** when the invoice of the case it was priced on is paid, or as soon
+  as the paid fees of the same delivery's cases cover it: the agent doesn't wait for the slowest
+  creditor, and 2earl never pays out more than it has been paid for that vehicle.
+- **A vehicle already in custody.** A case that arrives for it (a creditor who came late, or the
+  same creditor again after the vehicle left custody and came back into the debtor's hands) can't
+  go to agents: they don't see vehicles in custody. It waits for staff as `pending_identity` with
+  an `in_custody` review, which the partner sees as "being checked", like any identity question.
+  Staff either record that the vehicle has left the car park, with how they know (every case that
+  waited for it goes to agents, the vehicle is a hunt again), or close the case with a neutral
+  reason. Only a delivery made for a partner's own active case is billed; a case closed this way
+  costs nothing.
 
 **Freshness.** Each case carries `last_confirmed_at`. Partners re-confirm by API or in bulk at
 least every N days (default 14, set in Y per partner). Unconfirmed cases expire and drop out of
