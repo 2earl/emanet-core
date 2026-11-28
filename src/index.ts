@@ -1972,13 +1972,32 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return resolveIdentity(this.env.DB, staffId, reviewId, decision, now());
   }
 
-  /** Vehicles by plate or chassis number (or the latest changed), with every creditor's case. */
-  async vehicles(query = '') {
-    return ok(await searchVehicles(this.env.DB, query));
+  /**
+   * Vehicles by plate or chassis number (or the latest changed), with every creditor's case. A
+   * plate is personal data: who looked one up is recorded, as on the Privacy page.
+   */
+  async vehicles(staffId: string, query = '') {
+    const rows = await searchVehicles(this.env.DB, query);
+    if (query.trim()) {
+      await auditStatement(this.env.DB, now(), `staff:${staffId}`, 'staff.viewed', 'vehicles', {
+        found: rows.length,
+      }).run();
+    }
+    return ok(rows);
   }
 
-  async vehicle(vehicleId: string) {
-    return vehicleDetail(this.env.DB, vehicleId);
+  async vehicle(staffId: string, vehicleId: string) {
+    const result = await vehicleDetail(this.env.DB, vehicleId);
+    if (result.ok) {
+      await auditStatement(
+        this.env.DB,
+        now(),
+        `staff:${staffId}`,
+        'staff.viewed',
+        `vehicle:${vehicleId}`,
+      ).run();
+    }
+    return result;
   }
 
   /** The vehicle has left the custodian car park: agents may look for it again. */
