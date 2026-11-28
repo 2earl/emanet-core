@@ -506,7 +506,9 @@ describe('the audit log', () => {
   it('holds what a partner’s people do with keys and webhooks', async () => {
     const partner = await activePartner();
     const api = exports.PartnerApi as unknown as PartnerApi;
-    unwrap(await api.recordIntegration(partner.orgId, 'user-1', 'key_created', 'emk_abc'));
+    unwrap(await api.recordIntegration(partner.orgId, 'user-1', 'key_created', 'sa_abc'));
+    // A key's ways to sign in or its state changed (login service accounts, 2026-11-29).
+    unwrap(await api.recordIntegration(partner.orgId, 'user-1', 'key_changed', 'sa_abc'));
     expect(await api.recordIntegration(partner.orgId, 'user-1', 'drop_tables', 'x')).toMatchObject({
       error: 'invalid_action',
     });
@@ -514,10 +516,11 @@ describe('the audit log', () => {
       error: 'not_a_partner',
     });
     const log = unwrap(await auditLog(db(), { subject: `partner:${partner.id}` }));
-    expect(log.events.find((e) => e.action.startsWith('integration.'))).toMatchObject({
+    expect(log.events.find((e) => e.action === 'integration.key_changed')).toBeTruthy();
+    expect(log.events.find((e) => e.action === 'integration.key_created')).toMatchObject({
       action: 'integration.key_created',
       actor: `partner:${partner.id}/user-1`,
-      detail: { what: 'emk_abc' },
+      detail: { what: 'sa_abc' },
     });
   });
 });

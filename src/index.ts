@@ -260,6 +260,7 @@ import {
 
 const INTEGRATION_ACTIONS: readonly string[] = [
   'key_created',
+  'key_changed',
   'key_revoked',
   'webhook_created',
   'webhook_deleted',
@@ -588,8 +589,8 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
   }
 
   /**
-   * Emanet Kurumsal keeps API keys and webhooks itself; the core's audit log is where a change to
-   * them is recorded, beside everything else done in the partner's name.
+   * Emanet Kurumsal manages API keys (login service accounts) and webhooks; the core's audit log is
+   * where a change to them is recorded, beside everything else done in the partner's name.
    */
   async recordIntegration(orgId: string, actor: string, action: string, what: string) {
     const partner = await partnerByOrg(this.env.DB, orgId);

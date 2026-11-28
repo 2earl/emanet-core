@@ -190,8 +190,8 @@ partners            id, org_id (login), kind (bank | vys | law_firm | leasing | 
                     legal_name, tax_office, vkn, kep_address, e_invoice (bool), status,
                     contract_ref, data_residency_terms, created_by
 partner_members     partner_id, user_id, role (owner | operator | finance | viewer)
-api_keys            id, partner_id, name, prefix, hash (argon2id/HMAC), scopes[],
-                    ip_allowlist[], expires_at, last_used_at, revoked_at
+(API keys)          none here: login.2earl.com service accounts of the partner's organization
+                    (2026-11-29, see §5 API)
 webhooks            id, partner_id, url (https only), secret_ref, events[], active,
                     failure_count, disabled_at
 webhook_deliveries  id, webhook_id, event_id, attempt, status_code, next_retry_at
@@ -389,9 +389,15 @@ A new version applies to companies that accept after it ships; signed text never
 - `POST /v1/cases` (header `Idempotency-Key`), `GET /v1/cases/{id}`, `GET /v1/cases?status=&since=`
   (cursor), `POST /v1/cases/{id}/confirm`, `POST /v1/cases/{id}/withdraw`, `GET /v1/schema`,
   `GET /v1/invoices`.
-- API keys are scoped (`cases:write`, `cases:read`, `invoices:read`), stored hashed, shown once,
-  optionally limited by IP allowlist, with per-key rate limits. OAuth client credentials through
-  login is the better long-term option for banks; it is planned, not v1.
+- API keys are login.2earl.com service accounts of the partner's organization (2026-11-29; they
+  replaced Kurumsal's own `emk_` keys before any partner used them). A system gets a 15-minute
+  token from login with `resource` = Kurumsal's address, proving itself with a public key
+  (`private_key_jwt`), a key set URL, its CI or cloud workload's OIDC token (RFC 8693) or a
+  secret; a key can be limited to CIDR ranges. Scopes `emanet:cases.read`, `emanet:cases.write`,
+  `emanet:events.read`, `emanet:invoices.read`. Kurumsal accepts only service-account tokens at
+  `/api/v1` (never a person's), checks the partner is active, rate-limits per account, and
+  manages keys through login's `ServiceAccounts` entrypoint; login asks owners and admins for a
+  second factor in the last 15 minutes before any change.
 
 **Email notices** (`src/notices.ts`, cron)
 - The operations contact given at onboarding gets an email when vehicles reach custody (at most
