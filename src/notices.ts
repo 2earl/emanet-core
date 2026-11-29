@@ -4,7 +4,14 @@
  * misses neither. At most one delivery mail an hour and one expiry mail a day per partner; each
  * delivery is mailed once. Run by the cron.
  */
-import { deliveredMail, expiringMail, type MailLocale, type Send } from './mail';
+import {
+  deliveredMail,
+  expiringMail,
+  monthlyReportMail,
+  type MailLocale,
+  type MonthSummary,
+  type Send,
+} from './mail';
 import { readSettings } from './settings';
 
 const HOUR = 3600;
@@ -20,6 +27,58 @@ interface Target {
   delivered_through: number | null;
   delivered_mailed_at: number | null;
   expiring_mailed_at: number | null;
+  monthly_mailed_for: string | null;
+}
+
+/** Turkey is UTC+3 all year. */
+const TR = 3 * HOUR;
+
+/** The month before the one `at` falls in (Turkey time), and its bounds in unix seconds. */
+export function previousMonth(at: number): { month: string; from: number; to: number } {
+  const local = new Date((at + TR) * 1000);
+  const y = local.getUTCFullYear();
+  const m = local.getUTCMonth(); // this month, 0-based
+  const from = Date.UTC(y, m - 1, 1) / 1000 - TR;
+  const to = Date.UTC(y, m, 1) / 1000 - TR;
+  return { month: new Date((from + TR) * 1000).toISOString().slice(0, 7), from, to };
+}
+
+export async function monthSummary(
+  db: D1Database,
+  partnerId: string,
+  from: number,
+  to: number,
+  month: string,
+): Promise<MonthSummary> {
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT count(*) FROM cases WHERE partner_id = ?1 AND created_at >= ?2 AND created_at < ?3) AS added,
+         (SELECT count(*) FROM cases WHERE partner_id = ?1 AND status = 'delivered'
+            AND delivered_at >= ?2 AND delivered_at < ?3) AS delivered,
+         (SELECT COALESCE(sum(fee_kurus), 0) FROM cases WHERE partner_id = ?1 AND status = 'delivered'
+            AND delivered_at >= ?2 AND delivered_at < ?3) AS fees_kurus,
+         (SELECT avg((delivered_at - created_at) / 86400.0) FROM cases WHERE partner_id = ?1
+            AND status = 'delivered' AND delivered_at >= ?2 AND delivered_at < ?3) AS days_to_custody,
+         (SELECT count(*) FROM cases WHERE partner_id = ?1 AND status = 'withdrawn'
+            AND updated_at >= ?2 AND updated_at < ?3) AS withdrawn,
+         (SELECT count(*) FROM cases WHERE partner_id = ?1 AND status = 'expired'
+            AND updated_at >= ?2 AND updated_at < ?3) AS expired,
+         (SELECT count(*) FROM cases WHERE partner_id = ?1
+            AND status IN ('active', 'pending_identity')) AS open_now`,
+    )
+    .bind(partnerId, from, to)
+    .first<Omit<MonthSummary, 'month'>>();
+  return {
+    month,
+    added: row?.added ?? 0,
+    delivered: row?.delivered ?? 0,
+    withdrawn: row?.withdrawn ?? 0,
+    expired: row?.expired ?? 0,
+    fees_kurus: row?.fees_kurus ?? 0,
+    days_to_custody: row?.days_to_custody ?? null,
+    open_now: row?.open_now ?? 0,
+  };
 }
 
 export async function sendNotices(
@@ -27,12 +86,12 @@ export async function sendNotices(
   send: Send,
   kurumsal: string,
   at: number,
-): Promise<{ delivered: number; expiring: number }> {
+): Promise<{ delivered: number; expiring: number; monthly: number }> {
   const warning = (await readSettings(db)).expiry_warning_days * DAY;
   const { results: targets } = await db
     .prepare(
       `SELECT p.id, p.legal_name, p.org_id, p.contact_email, o.locale,
-         n.delivered_through, n.delivered_mailed_at, n.expiring_mailed_at
+         n.delivered_through, n.delivered_mailed_at, n.expiring_mailed_at, n.monthly_mailed_for
        FROM partners p
        LEFT JOIN partner_notices n ON n.partner_id = p.id
        LEFT JOIN onboardings o ON o.id = p.onboarding_id
@@ -42,6 +101,11 @@ export async function sendNotices(
     .all<Target>();
   let delivered = 0;
   let expiring = 0;
+  let monthly = 0;
+  // Last month's report goes out from 08:00 on the 1st (Turkey time), once per month.
+  const local = new Date((at + TR) * 1000);
+  const reportDay = local.getUTCDate() === 1 && local.getUTCHours() >= 8;
+  const last = previousMonth(at);
   for (const t of targets) {
     const locale: MailLocale = t.locale ?? 'tr';
     const base = `${kurumsal}/o/${t.org_id}`;
@@ -120,6 +184,33 @@ export async function sendNotices(
         }
       }
     }
+
+    if (reportDay && t.monthly_mailed_for !== last.month) {
+      const summary = await monthSummary(db, t.id, last.from, last.to, last.month);
+      // Nothing happened and nothing is open: no mail.
+      const quiet =
+        summary.added +
+          summary.delivered +
+          summary.withdrawn +
+          summary.expired +
+          summary.open_now ===
+        0;
+      const sent =
+        quiet ||
+        (await send(
+          monthlyReportMail(locale, t.contact_email, t.legal_name, summary, `${base}/reports`),
+        ));
+      if (sent) {
+        await db
+          .prepare(
+            `INSERT INTO partner_notices (partner_id, monthly_mailed_for) VALUES (?, ?)
+             ON CONFLICT (partner_id) DO UPDATE SET monthly_mailed_for = excluded.monthly_mailed_for`,
+          )
+          .bind(t.id, last.month)
+          .run();
+        if (!quiet) monthly++;
+      }
+    }
   }
-  return { delivered, expiring };
+  return { delivered, expiring, monthly };
 }
