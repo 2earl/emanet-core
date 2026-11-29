@@ -88,7 +88,7 @@ export async function listAgents(db: D1Database, status: string | null): Promise
   const settings = await readSettings(db);
   const { results } = await db
     .prepare(
-      `SELECT ${JOURNEY_COLUMNS}, a.call_at, a.user_id, a.status, a.legal_name, a.city, a.phone, a.iban, a.tax_profile, a.vkn,
+      `SELECT ${JOURNEY_COLUMNS}, a.call_at, a.user_id, a.status, a.legal_name, a.city, a.phone, a.iban, a.tax_profile, a.tax_regime, a.vkn,
          a.strikes, a.created_at, a.submitted_at, a.terms_version, a.birth_year, a.review_note, a.address,
          CASE WHEN a.email_verified_at IS NOT NULL THEN a.email END AS email,
          a.tckn_hash IS NOT NULL AS id_given,
