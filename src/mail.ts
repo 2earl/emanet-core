@@ -462,6 +462,99 @@ export function deliveredMail(
       };
 }
 
+/** Last month's numbers for one partner, as the monthly report mail shows them. */
+export interface MonthSummary {
+  month: string; // YYYY-MM
+  added: number;
+  delivered: number;
+  withdrawn: number;
+  expired: number;
+  fees_kurus: number;
+  /** Average days from adding a case to custody, for those delivered. */
+  days_to_custody: number | null;
+  open_now: number;
+}
+
+const lira = (kurus: number, locale: MailLocale) =>
+  `${(kurus / 100).toLocaleString(locale === 'tr' ? 'tr-TR' : 'en-GB', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} TL`;
+
+const monthName = (month: string, locale: MailLocale) =>
+  new Date(`${month}-15T12:00:00Z`).toLocaleDateString(locale === 'tr' ? 'tr-TR' : 'en-GB', {
+    timeZone: 'Europe/Istanbul',
+    month: 'long',
+    year: 'numeric',
+  });
+
+/**
+ * To a partner's operations contact on the 1st: last month in numbers, with the cost per vehicle
+ * recovered. Fees are what Emanet billed for deliveries in that month, before VAT.
+ */
+export function monthlyReportMail(
+  locale: MailLocale,
+  to: string,
+  company: string,
+  m: MonthSummary,
+  url: string,
+): Mail {
+  const tr = locale === 'tr';
+  const perVehicle = m.delivered > 0 ? lira(Math.round(m.fees_kurus / m.delivered), locale) : '—';
+  const days =
+    m.days_to_custody === null ? '—' : m.days_to_custody.toFixed(1).replace('.', tr ? ',' : '.');
+  const name = monthName(m.month, locale);
+  const rows: MailRow[] = tr
+    ? [
+        { label: 'Yediemine teslim edilen araç', note: String(m.delivered) },
+        { label: 'Ücret (KDV hariç)', note: lira(m.fees_kurus, locale) },
+        { label: 'Araç başına maliyet', note: perVehicle },
+        { label: 'Teslime kadar ortalama gün', note: days },
+        { label: 'Eklenen dosya', note: String(m.added) },
+        {
+          label: 'Geri çekilen / süresi dolan',
+          note: `${String(m.withdrawn)} / ${String(m.expired)}`,
+        },
+        { label: 'Şu an açık dosya', note: String(m.open_now) },
+      ]
+    : [
+        { label: 'Vehicles delivered to custody', note: String(m.delivered) },
+        { label: 'Fees (before VAT)', note: lira(m.fees_kurus, locale) },
+        { label: 'Cost per vehicle', note: perVehicle },
+        { label: 'Average days to custody', note: days },
+        { label: 'Cases added', note: String(m.added) },
+        { label: 'Withdrawn / expired', note: `${String(m.withdrawn)} / ${String(m.expired)}` },
+        { label: 'Open now', note: String(m.open_now) },
+      ];
+  return tr
+    ? {
+        to,
+        locale,
+        product: 'Kurumsal',
+        subject: `${company}: ${name} raporu`,
+        paragraphs: [`${name} ayında Emanet’te dosyalarınız:`],
+        rows,
+        action: { label: 'Raporları aç', url },
+        after: [
+          'Ücret, o ay teslim edilen araçlar için kesilen hizmet bedelidir; fatura dosyalarda.',
+          NOTICE_WHY.tr,
+        ],
+      }
+    : {
+        to,
+        locale,
+        product: 'Kurumsal',
+        subject: `${company}: report for ${name}`,
+        paragraphs: [`Your cases on Emanet in ${name}:`],
+        rows,
+        action: { label: 'Open reports', url },
+        after: [
+          'Fees are the service fees for vehicles delivered that month; the invoices are on the cases.',
+          NOTICE_WHY.en,
+        ],
+      };
+}
+
 /** To a partner's operations contact: cases that expire soon unless confirmed. */
 export function expiringMail(
   locale: MailLocale,

@@ -5,7 +5,7 @@ import { addEvidence, claimVehicle, recordSighting } from '../src/claims';
 import type { ControlApi } from '../src/index';
 import { confirmDelivery } from '../src/ledger';
 import type { Mail } from '../src/mail';
-import { sendNotices } from '../src/notices';
+import { previousMonth, sendNotices } from '../src/notices';
 import { setProvider } from '../src/provider';
 import {
   activeAgent,
@@ -111,6 +111,48 @@ describe('partner notices', () => {
     expect(box.sent).toHaveLength(1);
     expect(box.sent[0]?.subject).toContain('süresi doluyor');
     expect(box.sent[0]?.action?.url).toBe(`${KURUMSAL}/o/${partner.orgId}`);
+  });
+
+  it('mails last month’s report on the 1st, once, with the cost per vehicle', async () => {
+    const partner = await partnerWithContact();
+    const name = (
+      await db()
+        .prepare('SELECT legal_name FROM partners WHERE id = ?')
+        .bind(partner.id)
+        .first<{ legal_name: string }>()
+    )?.legal_name;
+    await db()
+      .prepare("UPDATE partners SET contact_email = 'monthly@bank.example' WHERE id = ?")
+      .bind(partner.id)
+      .run();
+    const box = outbox();
+    await deliver(partner, T0); // January 2027
+    const ours = () =>
+      box.sent.filter(
+        (m) => m.to === 'monthly@bank.example' && m.subject === `${name ?? ''}: Ocak 2027 raporu`,
+      );
+    // 1 February, 07:30 in Turkey: too early.
+    const firstOfFeb = Date.UTC(2027, 1, 1) / 1000 - 3 * HOUR;
+    await sendNotices(db(), box.send, KURUMSAL, firstOfFeb + 7.5 * HOUR);
+    expect(ours()).toHaveLength(0);
+    await sendNotices(db(), box.send, KURUMSAL, firstOfFeb + 9 * HOUR);
+    await sendNotices(db(), box.send, KURUMSAL, firstOfFeb + 10 * HOUR);
+    expect(ours()).toHaveLength(1);
+    const rows = Object.fromEntries((ours()[0]?.rows ?? []).map((r) => [r.label, r.note]));
+    expect(rows['Yediemine teslim edilen araç']).toBe('1');
+    expect(rows['Araç başına maliyet']).toMatch(/ TL$/);
+    expect(rows['Eklenen dosya']).toBe('1');
+    expect(ours()[0]?.action?.url).toBe(`${KURUMSAL}/o/${partner.orgId}/reports`);
+  });
+
+  it('knows last month in Turkey time, across a year', () => {
+    // 1 January 2027, 01:00 in Turkey is still 31 December in UTC.
+    const at = Date.UTC(2026, 11, 31, 22) / 1000;
+    expect(previousMonth(at)).toEqual({
+      month: '2026-12',
+      from: Date.UTC(2026, 11, 1) / 1000 - 3 * HOUR,
+      to: Date.UTC(2027, 0, 1) / 1000 - 3 * HOUR,
+    });
   });
 
   it('sends nothing to a partner that turned notices off, or without a contact', async () => {
