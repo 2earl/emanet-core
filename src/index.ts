@@ -271,6 +271,7 @@ const INTEGRATION_ACTIONS: readonly string[] = [
   'webhook_deleted',
   'webhook_enabled',
   'webhook_secret_rolled',
+  'webhook_resent',
 ];
 
 /** An app tells the core something failed: a route's pattern and an error's name, never data. */
