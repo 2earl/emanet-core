@@ -78,8 +78,8 @@ const DETAILS = {
 
 const orgId = () => `org_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
-/** Invited, claimed, organization linked, details saved: ready to sign. */
-async function ready(box = outbox()) {
+/** Invited, claimed, organization linked, details saved (and the two documents): ready to sign. */
+async function ready(box = outbox(), documents = true) {
   const { id } = unwrap(await invite(db(), box.send, ORIGINS, 'staff-1', invitation(), T0));
   const user = crypto.randomUUID();
   unwrap(await claim(db(), box.token(), user, T0 + 60));
@@ -88,6 +88,26 @@ async function ready(box = outbox()) {
   // Each company its own tax number: Emanet takes one partner per VKN.
   const vkn = String(1_000_000_000 + Math.floor(Math.random() * 8_999_999_999)).slice(0, 10);
   unwrap(await saveDetails(db(), id, user, { ...DETAILS, vkn }, T0 + 180));
+  if (documents) {
+    for (const kind of ['signature_circular', 'tax_certificate'] as const) {
+      unwrap(
+        await addDocument(
+          db(),
+          id,
+          user,
+          {
+            kind,
+            file_ref: `onboarding/${id}/${crypto.randomUUID()}`,
+            sha256: 'b'.repeat(64),
+            file_name: `${kind}.pdf`,
+            content_type: 'application/pdf',
+            size: 1000,
+          },
+          T0 + 200,
+        ),
+      );
+    }
+  }
   return { id, user, org, box, vkn };
 }
 
@@ -186,10 +206,9 @@ describe('onboarding', () => {
 
     const staffView = unwrap(await onboardingForStaff(db(), id));
     expect(staffView.status).toBe('signed');
-    // No documents were uploaded in this run: the company still owes them.
-    expect(staffView.journey).toMatchObject({ phase: 'documents', turn: 'company' });
+    expect(staffView.journey).toMatchObject({ phase: 'approve', turn: 'staff' });
     const listed = unwrap(await listOnboardings(db(), 'signed')).find((o) => o.id === id);
-    expect(listed?.journey.phase).toBe('documents');
+    expect(listed?.journey.phase).toBe('approve');
     expect(staffView.contract_text).toContain('Örnek Bank A.Ş.');
     expect(staffView.contract_text).toContain('Ford: 20.000,00 TL');
 
@@ -234,6 +253,8 @@ describe('onboarding', () => {
       'onboarding.claimed',
       'onboarding.org_linked',
       'onboarding.details_saved',
+      'onboarding.document_added',
+      'onboarding.document_added',
       'onboarding.signed',
       'onboarding.approved',
     ]);
@@ -382,7 +403,7 @@ describe('onboarding', () => {
 
   it('takes documents, under the onboarding’s own prefix, until staff decide', async () => {
     const box = outbox();
-    const { id, user } = await ready(box);
+    const { id, user } = await ready(box, false);
     const doc = {
       kind: 'signature_circular' as const,
       file_ref: `onboarding/${id}/${crypto.randomUUID()}`,
@@ -403,6 +424,19 @@ describe('onboarding', () => {
       error: 'not_editable',
     });
     expect(unwrap(await onboardingForUser(db(), id, user, T0)).documents).toHaveLength(2);
+  });
+
+  it('refuses approval until the signature circular and the tax certificate are in', async () => {
+    const box = outbox();
+    const { id, user } = await ready(box, false);
+    unwrap(await signNow(id, user, box));
+    expect(await approve(db(), box.send, ORIGINS, 'staff-2', id, T0 + 300)).toMatchObject({
+      error: 'documents_missing',
+    });
+    expect(unwrap(await onboardingForStaff(db(), id)).journey).toMatchObject({
+      phase: 'documents',
+      turn: 'company',
+    });
   });
 
   it('sends a signed onboarding back for changes, clearing the acceptance', async () => {

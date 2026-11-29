@@ -54,7 +54,7 @@ export const DOCUMENT_KINDS: readonly DocumentKind[] = [
   'trade_registry',
   'other',
 ];
-/** What staff expect before approving; the console warns when one is missing. */
+/** What must be uploaded before staff can approve (development mode excepted). */
 export const REQUIRED_DOCUMENTS: readonly DocumentKind[] = [
   'signature_circular',
   'tax_certificate',
@@ -572,6 +572,12 @@ export async function approve(
   // Another admin approves, except in development mode, where one person tests alone.
   if (row.invited_by === staffId && (await readSettings(db)).dev_mode !== 1) {
     return fail('four_eyes');
+  }
+  // The signature circular shows the signatory may bind the company; the tax certificate, the
+  // tax number. Both are in before a company is let in (development mode excepted).
+  if ((await readSettings(db)).dev_mode !== 1) {
+    const kinds = new Set((await documentsOf(db, id)).map((d) => d.kind));
+    if (!REQUIRED_DOCUMENTS.every((kind) => kinds.has(kind))) return fail('documents_missing');
   }
   if (await partnerByOrg(db, row.org_id)) return fail('partner_exists');
   // One partner per company: a second organization claiming a tax number already on Emanet is

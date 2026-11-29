@@ -5,7 +5,7 @@
  */
 import { pendingRequests } from './agent-requests';
 import { kycChecks } from './kyc';
-import { partnerByVkn } from './onboarding';
+import { partnerByVkn, REQUIRED_DOCUMENTS } from './onboarding';
 import { missingForAgents, missingForPartners, readiness } from './readiness';
 import { readSettings } from './settings';
 import { documentsComplete } from './vetting';
@@ -91,7 +91,7 @@ export async function activationChecklist(
 }
 
 export interface ApprovalItem {
-  key: 'agreement' | 'details' | 'unique_vkn' | 'signoffs' | 'four_eyes';
+  key: 'agreement' | 'details' | 'documents' | 'unique_vkn' | 'signoffs' | 'four_eyes';
   ok: boolean;
   blocking: true;
   /** For `signoffs`: the readiness checks still open. */
@@ -122,10 +122,14 @@ export async function approvalChecklist(
     }>();
   if (!row) return null;
   const vkn = row.details ? (JSON.parse(row.details) as { vkn?: string }).vkn : undefined;
-  const [settings, ready, sameVkn] = await Promise.all([
+  const [settings, ready, sameVkn, uploaded] = await Promise.all([
     readSettings(db),
     readiness(db, hasPiiKey),
     vkn ? partnerByVkn(db, vkn) : Promise.resolve(null),
+    db
+      .prepare('SELECT DISTINCT kind FROM onboarding_documents WHERE onboarding_id = ?')
+      .bind(onboardingId)
+      .all<{ kind: string }>(),
   ]);
   const missing = missingForPartners(ready);
   const items: ApprovalItem[] = [
@@ -133,6 +137,14 @@ export async function approvalChecklist(
     {
       key: 'details',
       ok: Boolean(row.org_id) && Boolean(row.details) && Boolean(row.price_list),
+      blocking: true,
+    },
+    // The signature circular and the tax certificate are uploaded.
+    {
+      key: 'documents',
+      ok:
+        settings.dev_mode === 1 ||
+        REQUIRED_DOCUMENTS.every((kind) => uploaded.results.some((d) => d.kind === kind)),
       blocking: true,
     },
     // No partner on Emanet already has this tax number.
