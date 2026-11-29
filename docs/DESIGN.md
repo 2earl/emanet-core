@@ -262,6 +262,14 @@ least every N days (default 14, set in Y per partner). Unconfirmed cases expire 
 agents' lists. This protects agents and the police from chasing lifted orders, and protects us
 from calls on vehicles that should not be taken.
 
+**Standing cases.** A partner can mark a case as standing (`standing: true` on the API, a box in
+Kurumsal): it is never expired and needs no re-confirmation; it stays open until the partner
+withdraws it or the vehicle reaches custody. The risk moves to the partner, in the contract: the
+24-hour withdrawal duty applies unchanged, and the partner answers for harm from a standing case it
+should have withdrawn. Standing cases are counted in the monthly report mail and listed under
+Reports, so they don't go out of sight. Turning standing off starts a normal period from that
+moment.
+
 ### 4.4 Custom fields: tables, objects and forms that grow per partner
 ```
 field_definitions   id, scope (global | partner:<id>), entity (vehicle | case | place),

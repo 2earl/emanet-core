@@ -5,6 +5,7 @@ import {
   expireCases,
   getCase,
   listCases,
+  setCaseStanding,
   setPartnerStatus,
   upsertCase,
   withdrawCase,
@@ -284,6 +285,72 @@ describe('cases', () => {
     expect(reopened.status).toBe('active');
   });
 
+  it('keeps a standing case open without confirmation, until it is withdrawn', async () => {
+    const partner = await activePartner();
+    const standing = unwrap(
+      await upsertCase(db(), partner, { ...caseInput(), standing: true }, 'u', T0),
+    );
+    expect(standing).toMatchObject({ standing: true, expires_at: null });
+    const later = unwrap(await upsertCase(db(), partner, caseInput(), 'u', T0));
+    expect(later).toMatchObject({ standing: false });
+    expect(typeof later.expires_at).toBe('number');
+    expect(
+      await upsertCase(
+        db(),
+        partner,
+        { ...caseInput(), standing: 'yes' as unknown as boolean },
+        'u',
+        T0,
+      ),
+    ).toMatchObject({ error: 'invalid_standing' });
+
+    // Not in the "expiring" list, not expired by the cron, however long it waits.
+    expect(
+      unwrap(await listCases(db(), partner.id, { expiringBefore: T0 + 400 * DAY })).cases.map(
+        (c) => c.id,
+      ),
+    ).toEqual([later.id]);
+    await expireCases(db(), T0 + 400 * DAY);
+    expect(unwrap(await getCase(db(), partner.id, standing.id)).status).toBe('active');
+    expect(unwrap(await getCase(db(), partner.id, later.id)).status).toBe('expired');
+    expect(
+      unwrap(await listCases(db(), partner.id, { standing: true })).cases.map((c) => c.id),
+    ).toEqual([standing.id]);
+
+    // Sending it again without the flag keeps it standing; turning it off starts a period.
+    const resent = unwrap(
+      await upsertCase(
+        db(),
+        partner,
+        {
+          ...caseInput(),
+          external_ref: standing.external_ref,
+          vin: standing.vehicle.vin ?? '',
+          plate: standing.vehicle.plate,
+        },
+        'u',
+        T0 + 401 * DAY,
+      ),
+    );
+    expect(resent.standing).toBe(true);
+    const ended = unwrap(
+      await setCaseStanding(db(), partner, standing.id, false, 'u', T0 + 402 * DAY),
+    );
+    expect(ended).toMatchObject({ standing: false, expires_at: T0 + 402 * DAY + 14 * DAY });
+    expect(
+      unwrap(await setCaseStanding(db(), partner, standing.id, true, 'u', T0 + 403 * DAY)).standing,
+    ).toBe(true);
+    unwrap(await withdrawCase(db(), partner, standing.id, 'Borç ödendi', 'u', T0 + 404 * DAY));
+    expect(
+      await setCaseStanding(db(), partner, standing.id, false, 'u', T0 + 405 * DAY),
+    ).toMatchObject({
+      error: 'case_closed',
+    });
+    expect(await setCaseStanding(db(), partner, 'nope', true, 'u', T0)).toMatchObject({
+      error: 'not_found',
+    });
+  });
+
   it('finds cases by plate, chassis number or reference, newest first', async () => {
     const partner = await activePartner();
     const a = unwrap(
@@ -348,10 +415,9 @@ describe('acting on many cases', () => {
         Array.from({ length: 2001 }, (_, i) => `R${String(i)}`),
       ),
     ).toMatchObject({ error: 'too_many_refs' });
-    const soon = unwrap(await listCases(db(), a.id, { expiringBefore: one.expires_at }));
+    const expiry = one.expires_at ?? 0;
+    const soon = unwrap(await listCases(db(), a.id, { expiringBefore: expiry }));
     expect(soon.cases.map((c) => c.id)).toEqual([one.id]);
-    expect(
-      unwrap(await listCases(db(), a.id, { expiringBefore: one.expires_at - 1 })).cases,
-    ).toEqual([]);
+    expect(unwrap(await listCases(db(), a.id, { expiringBefore: expiry - 1 })).cases).toEqual([]);
   });
 });

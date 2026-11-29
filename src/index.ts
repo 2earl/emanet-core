@@ -109,6 +109,7 @@ import {
   partnerByOrg,
   setPartnerStatus,
   setPriceList,
+  setCaseStanding,
   upsertCase,
   withdrawCase,
   type CaseInput,
@@ -588,6 +589,7 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
       search?: string;
       newest?: boolean;
       expiringBefore?: number;
+      standing?: boolean;
     },
   ) {
     const partner = await partnerByOrg(this.env.DB, orgId);
@@ -609,6 +611,20 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
       this.env.DB,
       partner.value,
       caseIds,
+      `partner:${partner.value.id}/${actor}`,
+      now(),
+    );
+  }
+
+  /** Marks an open case as standing (no expiry) or ends that. */
+  async setCaseStanding(orgId: string, actor: string, caseId: string, standing: boolean) {
+    const partner = await activePartner(this.env.DB, orgId);
+    if (!partner.ok) return partner;
+    return setCaseStanding(
+      this.env.DB,
+      partner.value,
+      caseId,
+      standing,
       `partner:${partner.value.id}/${actor}`,
       now(),
     );

@@ -548,6 +548,8 @@ export interface MonthSummary {
   /** Average days from adding a case to custody, for those delivered. */
   days_to_custody: number | null;
   open_now: number;
+  /** Of the open cases, those marked as standing: they never expire, so only a withdrawal ends them. */
+  standing_open: number;
 }
 
 const lira = (kurus: number, locale: MailLocale) =>
@@ -591,6 +593,9 @@ export function monthlyReportMail(
           note: `${String(m.withdrawn)} / ${String(m.expired)}`,
         },
         { label: 'Şu an açık dosya', note: String(m.open_now) },
+        ...(m.standing_open > 0
+          ? [{ label: 'Bunlardan süresi dolmayan', note: String(m.standing_open) }]
+          : []),
       ]
     : [
         { label: 'Vehicles delivered to custody', note: String(m.delivered) },
@@ -600,6 +605,9 @@ export function monthlyReportMail(
         { label: 'Cases added', note: String(m.added) },
         { label: 'Withdrawn / expired', note: `${String(m.withdrawn)} / ${String(m.expired)}` },
         { label: 'Open now', note: String(m.open_now) },
+        ...(m.standing_open > 0
+          ? [{ label: 'Of which standing (no expiry)', note: String(m.standing_open) }]
+          : []),
       ];
   return tr
     ? {
@@ -612,6 +620,11 @@ export function monthlyReportMail(
         action: { label: 'Raporları aç', url },
         after: [
           'Ücret, o ay teslim edilen araçlar için kesilen hizmet bedelidir; fatura dosyalarda.',
+          ...(m.standing_open > 0
+            ? [
+                'Süresi dolmayan dosyalar kendiliğinden kapanmaz. Borç kapanır veya şerh kalkarsa dosyayı 24 saat içinde geri çekin; listesi Raporlar’da.',
+              ]
+            : []),
           NOTICE_WHY.tr,
         ],
       }
@@ -625,6 +638,11 @@ export function monthlyReportMail(
         action: { label: 'Open reports', url },
         after: [
           'Fees are the service fees for vehicles delivered that month; the invoices are on the cases.',
+          ...(m.standing_open > 0
+            ? [
+                'Standing cases never close by themselves. When a debt is settled or the order lifted, withdraw the case within 24 hours; the list is under Reports.',
+              ]
+            : []),
           NOTICE_WHY.en,
         ],
       };
