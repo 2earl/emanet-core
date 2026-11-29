@@ -182,7 +182,7 @@ once, in a core service that the three apps call.
 ## 4. Data model (core; partners' extras go into custom fields)
 
 Money is integer kuruş, currency TRY. Every table has `created_at` and `updated_at`, plus soft
-deletion where records must survive for audit. Every change goes to an append-only `audit_events`.
+deletion where records must survive for audit. Every change goes to an append-only `audit_events`. Once a UTC day has ended, its events are hashed in order and chained to the day before (`audit_seals`, migration 0021): a changed, added or removed event breaks the chain. The cron recomputes the last 60 days daily (a mismatch is an ops error and an alert), Merkez → System shows the chain, and staff get the latest hash by email on Mondays, a copy outside the database.
 
 ### 4.1 Partners and access
 ```

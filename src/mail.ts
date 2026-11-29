@@ -861,6 +861,31 @@ export function opsAlertMail(to: string, lines: string[], url: string): Mail {
 }
 
 /**
+ * To 2earl's staff, once a week: the audit log's latest seal. Kept in a mailbox, it is a copy of
+ * the hash outside the database, so a rewritten log can be told from the one sealed.
+ */
+export function auditSealMail(
+  to: string,
+  seal: { day: string; hash: string; events: number },
+  url: string,
+): Mail {
+  return {
+    to,
+    locale: 'tr',
+    product: 'Merkez',
+    subject: `Emanet: denetim kaydı mührü (${seal.day})`,
+    paragraphs: [
+      'Denetim kaydının haftalık mührü aşağıda. Bu e-postayı silmeyin: kayıt sonradan değiştirilirse bu değer artık tutmaz ve Sistem sayfası bunu gösterir.',
+    ],
+    rows: [
+      { label: `Son mühürlü gün: ${seal.day}`, note: `${String(seal.events)} kayıt` },
+      { label: seal.hash },
+    ],
+    action: { label: 'Sistem sayfasını aç', url },
+  };
+}
+
+/**
  * To 2earl's staff: someone opened a sealed archive record or file. Who, when and which one; never
  * the reason, and never anything from the record.
  */

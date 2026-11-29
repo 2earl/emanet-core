@@ -552,11 +552,27 @@ export async function recordSighting(
   db: D1Database,
   agentId: string,
   claimId: string,
-  sighting: { lat: number; lng: number; accuracy_m?: number; taken_at: number },
+  sighting: {
+    lat: number;
+    lng: number;
+    accuracy_m?: number;
+    taken_at: number;
+    /** The photo's SHA-256: when that photo is already this claim's, the sighting is too. */
+    photo_sha256?: string;
+  },
   at: number,
 ): Promise<Result<Claim>> {
   const claim = await openClaim(db, agentId, claimId, at);
   if (!claim) return fail('not_found');
+  // A phone that lost its connection after we had the sighting sends it again: the same photo
+  // means the same sighting, so nothing is added twice.
+  if (typeof sighting.photo_sha256 === 'string' && /^[0-9a-f]{64}$/.test(sighting.photo_sha256)) {
+    const seen = await db
+      .prepare('SELECT 1 FROM evidence WHERE claim_id = ? AND sha256 = ?')
+      .bind(claimId, sighting.photo_sha256)
+      .first();
+    if (seen) return ok(claim);
+  }
   // Values arrive over RPC from a phone: NaN passes a plain range check.
   if (
     !Number.isFinite(sighting.lat) ||
