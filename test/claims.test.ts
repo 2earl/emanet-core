@@ -198,10 +198,15 @@ describe('hunts and claims', () => {
     expect(found.state).toBe('reporting');
     expect(found.expires_at).toBe(T0 + 32 * HOUR);
 
-    unwrap(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR));
-    expect(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR)).toMatchObject({
-      error: 'duplicate_photo',
+    const first = unwrap(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR));
+    // Sent again for the same purpose: the one recorded. For another purpose: refused.
+    expect(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR)).toEqual({
+      ok: true,
+      value: { id: first.id, repeated: true },
     });
+    expect(
+      await addEvidence(db(), agent, claim.id, { ...photo, kind: 'tow_report' }, T0 + 20 * HOUR),
+    ).toMatchObject({ error: 'duplicate_photo' });
 
     // The same sighting sent again with its photo (a phone that lost the answer) adds nothing.
     const count = async () =>

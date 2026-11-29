@@ -646,7 +646,7 @@ export async function addEvidence(
     exif_lng?: number;
   },
   at: number,
-): Promise<Result<{ id: string }>> {
+): Promise<Result<{ id: string; repeated?: true }>> {
   const claim = await openClaim(db, agentId, claimId, at);
   if (!claim) return fail('not_found');
   if (claim.state !== 'reporting') return fail('no_sighting');
@@ -692,6 +692,15 @@ export async function addEvidence(
     ]);
   } catch (error) {
     if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) {
+      // The same photo sent again for the same claim and purpose (a phone that lost the answer)
+      // is the one already recorded; anywhere else it is a photo used before.
+      const held = await db
+        .prepare('SELECT id, claim_id, kind FROM evidence WHERE sha256 = ?')
+        .bind(evidence.sha256)
+        .first<{ id: string; claim_id: string; kind: string }>();
+      if (held && held.claim_id === claimId && held.kind === evidence.kind) {
+        return ok({ id: held.id, repeated: true as const });
+      }
       return fail('duplicate_photo');
     }
     throw error;
