@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  casesByRefs,
   confirmCases,
   expireCases,
   getCase,
@@ -328,5 +329,29 @@ describe('cases', () => {
     expect(await listCases(db(), partner.id, { cursor: 'nope' })).toMatchObject({
       error: 'invalid_cursor',
     });
+  });
+});
+
+describe('acting on many cases', () => {
+  it('finds a partner’s own cases by reference, and lists those about to expire', async () => {
+    const a = await activePartner();
+    const b = await activePartner();
+    const one = unwrap(await upsertCase(db(), a, caseInput({ external_ref: 'L-1' }), 'u', T0));
+    unwrap(await upsertCase(db(), b, caseInput({ external_ref: 'L-2' }), 'u', T0));
+    const found = unwrap(await casesByRefs(db(), a.id, ['L-1', ' L-1 ', 'L-2', 'nope', '']));
+    // Only its own: another partner's L-2 stays unknown.
+    expect(found).toEqual([{ id: one.id, external_ref: 'L-1', status: 'active' }]);
+    expect(
+      await casesByRefs(
+        db(),
+        a.id,
+        Array.from({ length: 2001 }, (_, i) => `R${String(i)}`),
+      ),
+    ).toMatchObject({ error: 'too_many_refs' });
+    const soon = unwrap(await listCases(db(), a.id, { expiringBefore: one.expires_at }));
+    expect(soon.cases.map((c) => c.id)).toEqual([one.id]);
+    expect(
+      unwrap(await listCases(db(), a.id, { expiringBefore: one.expires_at - 1 })).cases,
+    ).toEqual([]);
   });
 });

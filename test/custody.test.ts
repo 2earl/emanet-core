@@ -7,6 +7,7 @@ import {
   resolveIdentity,
   reviewDetail,
   searchVehicles,
+  vehicleCounts,
   vehicleDetail,
 } from '../src/control';
 import { confirmDelivery } from '../src/ledger';
@@ -187,6 +188,12 @@ describe('a vehicle already in custody', () => {
     expect(found.map((v) => v.id)).toEqual([vehicleId]);
     expect(found[0]).toMatchObject({ custody_since: T0 + 3 * HOUR, waiting_cases: 1 });
     expect((await searchVehicles(db(), vin)).map((v) => v.id)).toEqual([vehicleId]);
+    // The tabs: in custody (and waiting for staff), not with agents.
+    expect((await searchVehicles(db(), '', 'custody')).map((v) => v.id)).toContain(vehicleId);
+    expect((await searchVehicles(db(), '', 'waiting')).map((v) => v.id)).toContain(vehicleId);
+    expect((await searchVehicles(db(), '', 'agents')).map((v) => v.id)).not.toContain(vehicleId);
+    const counts = await vehicleCounts(db());
+    expect(counts.custody).toBeGreaterThan(0);
     const detail = unwrap(await vehicleDetail(db(), vehicleId));
     expect(detail.cases.map((c) => [c.status, c.review_kind]).sort()).toEqual([
       ['delivered', null],
