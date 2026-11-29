@@ -1,12 +1,30 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { expireCases, upsertCase } from '../src/cases';
-import type { PartnerApi } from '../src/index';
-import { activePartner, caseInput, db, T0, unwrap } from './helpers';
+import type { ControlApi, PartnerApi } from '../src/index';
+import { activeAgent, activePartner, caseInput, db, randomPlate, T0, unwrap } from './helpers';
 
 const DAY = 86_400;
 
 describe('PartnerApi', () => {
+  it('says whether the signed-in person has an Emanet Saha account', async () => {
+    const api = exports.PartnerApi as unknown as PartnerApi;
+    const agent = await activeAgent();
+    expect(unwrap(await api.isAgent(agent))).toBe(true);
+    expect(unwrap(await api.isAgent('nobody-here'))).toBe(false);
+  });
+
+  it('gives each review the plate it is about', async () => {
+    const partner = await activePartner();
+    const plate = randomPlate();
+    const view = unwrap(await upsertCase(db(), partner, caseInput({ vin: '', plate }), 'u', T0));
+    const queue = unwrap(await (exports.ControlApi as unknown as ControlApi).reviewQueue(500)) as {
+      subject_id: string;
+      plate: string | null;
+    }[];
+    expect(queue.find((r) => r.subject_id === view.id)?.plate).toBe(plate);
+  });
+
   it('pages through events with a cursor, including events in the same second', async () => {
     const partner = await activePartner();
     for (let i = 0; i < 3; i++) unwrap(await upsertCase(db(), partner, caseInput(), 'u', T0));
