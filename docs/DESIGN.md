@@ -910,3 +910,9 @@ cases a year) and a message. The request is tied to the login account.
   records a SHA-256 of the account ID for 60 days (`deleted_accounts`), longer than any app session;
   meanwhile nothing new starts in its name (`account_deleted`: registering as an agent, claiming an
   invitation, editing an application, asking for an invitation).
+
+## 17. Compliance records (2026-11-29)
+- **Audit seal anchor.** Each day's seal is also written to R2 (`emanet-audit-seals`, `seals/<day>.json`, hashes and counts only) under a bucket lock that refuses overwriting and deleting. The daily check compares every seal with its copy; a missing, different or extra copy is a mismatch (an ops error and an alert). Removing the lock is an account action Cloudflare records in its own audit log.
+- **Register of destruction** (`src/destruction.ts`; KVKK destruction by-law art. 7/3): the audit log's destruction events and `erased_files`, read back for a period in Merkez → Privacy → Destruction. Kurumsal reports its own purges (webhook deliveries, CSV uploads) through `PartnerApi.recordDestruction`; counts only.
+- **Processing inventory** (`src/inventory.ts`): activities, people, data categories, purposes, legal grounds, recipients, transfer abroad, retention (read live from the settings) and destruction method, in Turkish, as the base for VERBİS and the retention and destruction policy. Grounds marked with a legal-pack question are drafts.
+- **Breach register** (`src/breaches.ts`, migration 0022; KVKK m.12/5, Board decisions 2019/10 and 2019/271): what happened, data and people, effects, measures, when the Board (72 hours from learning of it; a later notice needs the reason) and the people were told. Every change audited; the cron alerts hourly from 24 hours before the Board's deadline while no notice is recorded.

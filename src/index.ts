@@ -25,7 +25,17 @@ import { mailRoutes, setMailRoute } from './mail-routes';
 import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { auditStatement } from './audit';
-import { checkAuditSeals, sealAuditDays } from './audit-seal';
+import { anchorSeals, checkAuditSeals, sealAuditDays } from './audit-seal';
+import { destructionRegister, recordReportedDestruction } from './destruction';
+import { processingInventory } from './inventory';
+import {
+  createBreach,
+  getBreach,
+  listBreaches,
+  updateBreach,
+  watchBreaches,
+  type BreachInput,
+} from './breaches';
 import { deleteOrganization, deleteUser, exportUser } from './account-events';
 import {
   answeredRequests,
@@ -636,6 +646,14 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
 
   async reportError(event: string, detail: string) {
     await reportOps(this.env, 'kurumsal', event, detail);
+  }
+
+  /**
+   * Kurumsal destroyed records of its own (webhook deliveries after 30 days, CSV uploads not
+   * confirmed): recorded in the core's register of destruction, counts only.
+   */
+  async recordDestruction(kind: 'webhook_deliveries' | 'csv_uploads', records: number) {
+    return recordReportedDestruction(this.env.DB, 'kurumsal', kind, records, now());
   }
 
   /**
@@ -1430,6 +1448,40 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return setInvoiceNumber(this.env.DB, staffId, invoiceId, input, now());
   }
 
+  /** The register of personal data breaches, open ones first. */
+  async breaches() {
+    return ok(await listBreaches(this.env.DB));
+  }
+
+  async breach(id: string) {
+    return getBreach(this.env.DB, id);
+  }
+
+  async recordBreach(staffId: string, input: BreachInput) {
+    return createBreach(this.env.DB, staffId, input, now());
+  }
+
+  async updateBreach(staffId: string, id: string, input: BreachInput & { close?: boolean }) {
+    return updateBreach(this.env.DB, staffId, id, input, now());
+  }
+
+  /** The personal data processing inventory, with periods from the settings in force. */
+  async processingInventory() {
+    return ok(await processingInventory(this.env.DB));
+  }
+
+  /** The register of destruction for a period (at most 400 days). Reading it is recorded. */
+  async destructionRegister(staffId: string, from: number, to: number) {
+    const result = await destructionRegister(this.env.DB, from, to);
+    if (result.ok) {
+      await auditStatement(this.env.DB, now(), `staff:${staffId}`, 'staff.viewed', 'destruction', {
+        from: result.value.from,
+        to: result.value.to,
+      }).run();
+    }
+    return result;
+  }
+
   /** Who did what, newest first. Reading it is itself recorded. */
   async audit(
     staffId: string,
@@ -2163,10 +2215,11 @@ export default {
         'auditSeal',
         async () => {
           await sealAuditDays(env.DB, at);
+          await anchorSeals(env.DB, env.SEALS);
           if (!isDigestTime(at)) return;
-          // Once a day the recent days are hashed again; a mismatch fails the job, which the
-          // System page and the alert email show.
-          const check = await checkAuditSeals(env.DB);
+          // Once a day the recent days are hashed again and compared with their copies in R2; a
+          // mismatch fails the job, which the System page and the alert email show.
+          const check = await checkAuditSeals(env.DB, 60, env.SEALS);
           if (check.broken) {
             const error = new Error(`audit seal broken on ${check.broken.day}`);
             error.name = 'AuditSealBroken';
@@ -2180,6 +2233,7 @@ export default {
           }
         },
       ],
+      ['breaches', () => watchBreaches(env.DB, at)],
       ['alerts', () => alertOps(env.DB, mailer(env), env.STAFF_EMAIL, env.MERKEZ_ORIGIN, at)],
     ];
     ctx.waitUntil(

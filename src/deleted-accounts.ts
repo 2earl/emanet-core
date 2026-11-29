@@ -1,3 +1,4 @@
+import { auditStatement } from './audit';
 /**
  * Accounts login deleted (src/account-events.ts records them): an app may still hold a session
  * for one, so nothing new starts in its name. Only a SHA-256 of the account ID is kept.
@@ -26,5 +27,19 @@ export async function purgeDeletedAccounts(db: D1Database, at: number): Promise<
     .prepare('DELETE FROM deleted_accounts WHERE deleted_at < ?')
     .bind(at - 60 * 86_400)
     .run();
-  return result.meta.changes;
+  const n = result.meta.changes;
+  // Every destruction is recorded (the KVKK destruction by-law, art. 7/3).
+  if (n > 0) {
+    await auditStatement(
+      db,
+      at,
+      'system',
+      'retention.deleted_accounts_purged',
+      'deleted_accounts',
+      {
+        records: n,
+      },
+    ).run();
+  }
+  return n;
 }
