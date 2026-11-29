@@ -241,8 +241,8 @@ const ACCOUNTANT_QUESTIONS: Bi[] = [
     tr: 'Beş stopaj oranını ve bendini onaylayın; özellikle vergi mükellefi olmayanlar için GVK 94/2-b ile esnaf muafları için 94/13-d ayrımı.',
   },
   {
-    en: 'At what volume should an unregistered agent be asked to register for tax? Can regular payments become wages (GVK 61)?',
-    tr: 'Mükellef olmayan bir görevliden hangi hacimde vergi kaydı açması istenmeli? Düzenli ödemeler ücret (GVK 61) sayılabilir mi?',
+    en: 'At what yearly amount should an unregistered agent be asked to register for tax (the warning limit in Settings)? Can regular payments become wages (GVK 61)?',
+    tr: 'Mükellef olmayan bir görevliden yılda hangi tutarın üstünde vergi kaydı açması istenmeli (Ayarlar’daki uyarı sınırı)? Düzenli ödemeler ücret (GVK 61) sayılabilir mi?',
   },
   {
     en: 'Hesaben ödeme: we credit the agent (320) at delivery and declare the withholding for that month. Or should we accrue to 381 until payment?',
@@ -359,6 +359,16 @@ export async function reviewPack(
       {
         label: { en: 'Withholding return due', tr: 'Muhtasar beyan ve ödeme' },
         value: 'İzleyen ayın 26’sı',
+      },
+      {
+        label: {
+          en: 'Yearly warning for gider-pusulası payments',
+          tr: 'Gider pusulasıyla ödemede yıllık uyarı sınırı',
+        },
+        value:
+          bp('unregistered_yearly_limit_kurus') > 0
+            ? `${(bp('unregistered_yearly_limit_kurus') / 100).toLocaleString('tr-TR')} TL`
+            : 'Yok (belirleyin)',
       },
       {
         label: { en: 'Withholding declared for', tr: 'Stopajın beyan edildiği ay' },

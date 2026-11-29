@@ -6,6 +6,7 @@
  * app, phase P6): the agent gives their name as on their ID card, their city, a phone number for
  * the check, and an IBAN in their own name; staff check them and activate the agent.
  */
+import { readSettings } from './settings';
 import { findProvince } from './places';
 import { AGREEMENT_VERSION } from './agent-agreement';
 import { auditStatement } from './audit';
@@ -431,6 +432,22 @@ export interface Earnings {
   /** Net amounts by state: owed but not yet paid, and paid. */
   pending_kurus: number;
   paid_kurus: number;
+  /**
+   * Per calendar year (Turkey time) of booking, every payment not cancelled: for the agent's own
+   * return. Withholding was declared and paid by Emanet; the gross is what was earned.
+   */
+  years: {
+    year: string;
+    payouts: number;
+    gross_kurus: number;
+    kdv_kurus: number;
+    withholding_kurus: number;
+    net_kurus: number;
+    /** Gross on a gider pusulası (not registered or esnaf-exempt): what the yearly limit counts. */
+    unregistered_gross_kurus: number;
+  }[];
+  /** The yearly limit the accountant set for gider-pusulası payments; 0 when none. */
+  unregistered_limit_kurus: number;
 }
 
 export async function earnings(db: D1Database, agentId: string): Promise<Result<Earnings>> {
@@ -445,11 +462,32 @@ export async function earnings(db: D1Database, agentId: string): Promise<Result<
     )
     .bind(agentId)
     .all<Earnings['payouts'][number]>();
+  const [years, settings] = await Promise.all([
+    db
+      .prepare(
+        `SELECT strftime('%Y', created_at + 10800, 'unixepoch') AS year, count(*) AS payouts,
+           sum(gross_kurus) AS gross_kurus, sum(kdv_kurus) AS kdv_kurus,
+           sum(withholding_kurus) AS withholding_kurus, sum(net_kurus) AS net_kurus,
+           sum(CASE WHEN document_kind = 'gider_pusulasi' THEN gross_kurus ELSE 0 END)
+             AS unregistered_gross_kurus
+         FROM payouts WHERE agent_id = ? AND status != 'cancelled'
+         GROUP BY year ORDER BY year DESC`,
+      )
+      .bind(agentId)
+      .all<Earnings['years'][number]>(),
+    readSettings(db),
+  ]);
   let pending = 0;
   let paid = 0;
   for (const row of results) {
     if (row.status === 'sent') paid += row.net_kurus;
     else if (row.status !== 'cancelled') pending += row.net_kurus;
   }
-  return ok({ payouts: results, pending_kurus: pending, paid_kurus: paid });
+  return ok({
+    payouts: results,
+    pending_kurus: pending,
+    paid_kurus: paid,
+    years: years.results,
+    unregistered_limit_kurus: settings.unregistered_yearly_limit_kurus,
+  });
 }

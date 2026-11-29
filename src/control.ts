@@ -112,6 +112,14 @@ export async function listPayouts(db: D1Database, status: string | null): Promis
          p.document_no, p.document_at, p.document_by, p.net_kurus, p.status, p.ordered_by, p.approved_by, p.confirmed_by, p.bank_ref, p.iban,
          (p.iban IS NOT NULL AND (p.iban IS NOT a.iban OR a.iban_verified_at IS NULL)) AS iban_changed,
          p.created_at, p.updated_at, p.vehicle_id,
+         -- For gider-pusulası payments: this agent's such fees in the same calendar year (Turkey
+         -- time), this one included, to compare with unregistered_yearly_limit_kurus.
+         CASE WHEN p.document_kind = 'gider_pusulasi' THEN
+           (SELECT sum(y.gross_kurus) FROM payouts y WHERE y.agent_id = p.agent_id
+              AND y.document_kind = 'gider_pusulasi' AND y.status != 'cancelled'
+              AND strftime('%Y', y.created_at + 10800, 'unixepoch')
+                = strftime('%Y', p.created_at + 10800, 'unixepoch'))
+         END AS year_unregistered_gross_kurus,
          (SELECT plate FROM vehicle_plates vp WHERE vp.vehicle_id = p.vehicle_id
             ORDER BY vp.valid_to IS NULL DESC, vp.valid_from DESC LIMIT 1) AS plate,
          -- The creditors billed for this delivery (one payout, one or more cases: DESIGN §4.3),

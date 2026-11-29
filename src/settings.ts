@@ -88,6 +88,12 @@ export const SETTINGS = {
   withholding_professional_bp: spec('money', 'bp', 2000, 0, 5000),
   withholding_commercial_bp: spec('money', 'bp', 0, 0, 5000),
   withholding_company_bp: spec('money', 'bp', 0, 0, 5000),
+  /**
+   * Fees in a calendar year (Turkey time) above which staff and the agent are told that someone
+   * paid on a gider pusulası should consider registering for tax. 0: no such warning. The
+   * accountant sets it; nothing is refused.
+   */
+  unregistered_yearly_limit_kurus: spec('money', 'kurus', 0, 0, 1_000_000_000_00),
   /** VAT an agent registered for VAT adds to the fee on their invoice or e-SMM. */
   agent_kdv_bp: spec('money', 'bp', 2000, 0, 5000),
 
