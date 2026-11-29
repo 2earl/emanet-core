@@ -425,7 +425,9 @@ export interface VehicleDetail {
     status: string;
     fee_kurus: number;
     created_at: number;
-    expires_at: number;
+    /** Null for a standing case: it doesn't expire. */
+    expires_at: number | null;
+    standing: number;
     delivered_at: number | null;
     closed_reason: string | null;
     review_id: string | null;
@@ -463,7 +465,8 @@ export async function vehicleDetail(
     db
       .prepare(
         `SELECT c.id, c.partner_id, p.legal_name, c.external_ref, c.status, c.fee_kurus, c.created_at,
-           c.expires_at, c.delivered_at, c.closed_reason,
+           CASE WHEN c.standing = 1 THEN NULL ELSE c.expires_at END AS expires_at, c.standing,
+           c.delivered_at, c.closed_reason,
            (SELECT r.id FROM review_items r WHERE r.subject_id = c.id AND r.status = 'open' LIMIT 1) AS review_id,
            (SELECT r.kind FROM review_items r WHERE r.subject_id = c.id AND r.status = 'open' LIMIT 1) AS review_kind
          FROM cases c JOIN partners p ON p.id = c.partner_id
