@@ -698,6 +698,8 @@ export function emailCodeMail(locale: MailLocale, to: string, code: string, minu
 
 export type AgentNotice =
   | { kind: 'received'; days: number }
+  /** Staff propose a time for the video call; the applicant confirms it or asks for another. */
+  | { kind: 'call_booked'; at: number; rebooked: boolean }
   | { kind: 'approved' }
   | { kind: 'returned'; reason: string }
   | { kind: 'suspended'; reason: string }
@@ -734,15 +736,40 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
         subject: tr ? 'Emanet Saha başvurunuz alındı' : 'We have your Emanet Saha application',
         paragraphs: tr
           ? [
-              'Başvurunuz bize ulaştı. Sıradaki adım kısa bir görüntülü görüşme: kimliğinizi ve banka hesabınızı doğrularız.',
-              `Görüşme için sizi ${String(notice.days)} gün içinde arayacağız. Bu sürede bir şey yapmanız gerekmez.`,
+              'Başvurunuz bize ulaştı. Önce e-Devlet belgelerinizi doğrularız; ardından kısa bir görüntülü görüşme için size bir saat öneririz.',
+              `Saat önerimiz ${String(notice.days)} gün içinde e-postanıza ve Emanet Saha’ya gelir. O zamana kadar bir şey yapmanız gerekmez.`,
             ]
           : [
-              'Your application has reached us. The next step is a short video call in which we check your identity and bank account.',
-              `We will call you within ${String(notice.days)} days. There is nothing you need to do until then.`,
+              'Your application has reached us. First we verify your e-Devlet documents; then we propose a time for a short video call.',
+              `Our proposal reaches your email and Emanet Saha within ${String(notice.days)} days. There is nothing you need to do until then.`,
             ],
-        action: { label: tr ? 'Başvurumu gör' : 'See my application', url: `${saha}/apply` },
+        action: { label: tr ? 'Başvurumu gör' : 'See my application', url: `${saha}/status` },
       };
+    case 'call_booked': {
+      const when = callTime(notice.at, locale);
+      return {
+        ...base,
+        subject: tr
+          ? `Emanet Saha görüntülü görüşmeniz: ${when}`
+          : `Your Emanet Saha video call: ${when}`,
+        paragraphs: tr
+          ? [
+              notice.rebooked
+                ? 'Görüntülü görüşmeniz için yeni bir saat önerdik:'
+                : 'Belgeleriniz doğrulandı. Görüntülü görüşmeniz için bir saat önerdik:',
+              when,
+              'Uygunsa Emanet Saha’da onaylayın; uymuyorsa size uyan zamanı yazarak başka bir saat isteyin. Görüşmede T.C. kimlik kartınızı ve bankanızın uygulamasını hazır bulundurun.',
+            ]
+          : [
+              notice.rebooked
+                ? 'We have proposed a new time for your video call:'
+                : 'Your documents are verified. We have proposed a time for your video call:',
+              when,
+              'If it suits you, confirm it in Emanet Saha; if not, ask for another time and say when suits you. Have your Turkish ID card and your bank’s app ready for the call.',
+            ],
+        action: { label: tr ? 'Saati yanıtla' : 'Answer the time', url: `${saha}/status` },
+      };
+    }
     case 'approved':
       return {
         ...base,
@@ -1110,6 +1137,37 @@ export function lateRequestsMail(
     ],
     rows,
     action: { label: 'Görevlileri aç', url },
+  };
+}
+
+/** The day and time of a video call in Turkey's time, e.g. "3 Aralık Perşembe 14:30". */
+export function callTime(unix: number, locale: MailLocale): string {
+  return new Date(unix * 1000).toLocaleString(locale === 'tr' ? 'tr-TR' : 'en-GB', {
+    timeZone: 'Europe/Istanbul',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/** An applicant answered the proposed call time. Names nobody: staff read it in Merkez. */
+export function callReplyMail(to: string, reply: 'confirmed' | 'another_time', url: string): Mail {
+  return {
+    to,
+    locale: 'tr',
+    product: 'Merkez',
+    subject:
+      reply === 'confirmed'
+        ? 'Emanet: bir başvuran görüşme saatini onayladı'
+        : 'Emanet: bir başvuran başka bir görüşme saati istedi',
+    paragraphs: [
+      reply === 'confirmed'
+        ? 'Önerdiğiniz görüntülü görüşme saati onaylandı. Görüşmeyi o saatte yapın ve sonucu başvurunun sayfasına kaydedin.'
+        : 'Başvuran önerdiğiniz saatin uymadığını yazdı ve kendisine uyan zamanı belirtti. Başvurunun sayfasından yeni bir saat önerin.',
+    ],
+    action: { label: 'Başvuruyu aç', url },
   };
 }
 

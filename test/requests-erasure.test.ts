@@ -271,6 +271,11 @@ describe('asking an applicant for more', () => {
     });
     expect(unwrap(await control.answeredRequests()).some((r) => r.agent_id === id)).toBe(true);
     unwrap(await control.settleAgentRequest('staff-1', asked.ids[0] ?? '', 'accepted'));
+    expect(await control.setAgentStatus('staff-1', id, 'active', 'ok')).toMatchObject({
+      ok: false,
+      error: 'call_not_passed',
+    });
+    unwrap(await control.recordVideoCall('staff-1', id, true));
     unwrap(await control.setAgentStatus('staff-1', id, 'active', 'ok'));
     unwrap(await control.resetSetting('staff-1', 'require_documents'));
     unwrap(await control.resetSetting('staff-1', 'require_signoffs'));

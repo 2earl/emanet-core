@@ -56,6 +56,7 @@ export const INVENTORY: readonly InventoryEntry[] = [
       'Hukuki işlem: sözleşme, aydınlatma ve rıza kabulleri (sürüm, metin özeti, zaman, dil)',
       'Belgeler: nüfus kaydı, yerleşim yeri belgesi, sürücü belgesi, vergi levhası, banka belgesi (ekip istediğinde)',
       'Değerlendirme: kimlik doğrulama sonuçları, ekip notları, uyarılar',
+      'Görüntülü görüşme: önerilen saat, adayın yanıtı ve yazdığı uygun zaman (görüntü kaydı tutulmaz)',
     ],
     special:
       'Ceza mahkûmiyeti ve güvenlik tedbirleri (adli sicil kaydı): yalnızca sonucu (temiz / kayıt var / uyuşmazlık) tutulur; belge karar kaydedilince silinir, arşive alınmaz.',
