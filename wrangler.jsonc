@@ -40,6 +40,10 @@
     },
   ],
 
+  // A copy of each audit seal (src/audit-seal.ts) outside the database: hashes and counts, no
+  // personal data. The bucket has a lock rule on seals/ so a copy can't be overwritten or deleted.
+  "r2_buckets": [{ "binding": "SEALS", "bucket_name": "emanet-audit-seals" }],
+
   // All of Emanet's email (docs/DESIGN.md §5, Onboarding), from its own domain: emanet.dev is set
   // up for Cloudflare Email Service sending. Replies go to iletisim@emanet.dev.
   "send_email": [{ "name": "MAILER", "allowed_sender_addresses": ["noreply@emanet.dev"] }],

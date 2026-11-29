@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { auditStatement } from '../src/audit';
-import { checkAuditSeals, sealAuditDays } from '../src/audit-seal';
+import { env } from 'cloudflare:workers';
+import { anchorSeals, checkAuditSeals, sealAuditDays } from '../src/audit-seal';
 import { db, T0 } from './helpers';
 
 const DAY = 86_400;
@@ -37,6 +38,31 @@ describe('sealing the audit log', () => {
     expect(results.map((r) => r.events)).toEqual([2, 0, 1]);
     expect(results[1]?.prev_hash).toBe(results[0]?.hash);
     expect(results[2]?.prev_hash).toBe(results[1]?.hash);
+
+    // A copy of each in R2, written once; the check compares them.
+    expect(await anchorSeals(db(), env.SEALS)).toBe(3);
+    expect(await anchorSeals(db(), env.SEALS)).toBe(0);
+    expect((await checkAuditSeals(db(), 60, env.SEALS)).broken).toBeNull();
+    const day1 = new Date((D0 + DAY) * 1000).toISOString().slice(0, 10);
+    const copy = JSON.parse(
+      (await (await env.SEALS.get(`seals/${day1}.json`))?.text()) ?? '{}',
+    ) as {
+      hash: string;
+    };
+    expect(copy.hash).toBe(results[1]?.hash);
+    // A copy that differs from its seal, or one with no seal, is a mismatch.
+    await env.SEALS.put(`seals/${day1}.json`, JSON.stringify({ ...copy, hash: 'f'.repeat(64) }));
+    expect((await checkAuditSeals(db(), 60, env.SEALS)).broken).toEqual({
+      day: day1,
+      reason: 'anchor',
+    });
+    await env.SEALS.put(`seals/${day1}.json`, JSON.stringify(copy));
+    await env.SEALS.put('seals/1999-01-01.json', '{}');
+    expect((await checkAuditSeals(db(), 60, env.SEALS)).broken).toEqual({
+      day: '1999-01-01',
+      reason: 'anchor',
+    });
+    await env.SEALS.delete('seals/1999-01-01.json');
 
     // Seals can't be changed in place.
     await expect(db().prepare("UPDATE audit_seals SET hash = 'x'").run()).rejects.toThrow();

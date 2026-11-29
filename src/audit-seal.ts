@@ -3,8 +3,12 @@
  * (triggers refuse UPDATE and DELETE), but anyone who can write to the database could drop the
  * triggers. So once a day has ended (UTC, with an hour's margin), its events are hashed in a fixed
  * order and chained to the day before: changing, adding or removing an event in a sealed day
- * changes that day's hash and breaks every link after it. Staff see the check in Merkez → System,
- * and the latest hash goes out in a weekly email, so a copy lives outside the database.
+ * changes that day's hash and breaks every link after it. Staff see the check in Merkez → System.
+ *
+ * The seals sit in the same database as the log, so each one is also written to R2 (bucket
+ * emanet-audit-seals, seals/<day>.json) under a bucket lock that refuses overwriting and deleting,
+ * and the latest hash goes out in a weekly email. Someone who rewrote the log and the seals
+ * together would also have to remove the lock, which Cloudflare's own account audit log records.
  */
 
 const DAY = 86_400;
@@ -69,6 +73,38 @@ export async function hashDay(
   return { hash, events };
 }
 
+const anchorKey = (day: string) => `seals/${day}.json`;
+const anchorBody = (seal: AuditSeal) =>
+  JSON.stringify({
+    day: seal.day,
+    events: seal.events,
+    prev_hash: seal.prev_hash,
+    hash: seal.hash,
+    sealed_at: seal.sealed_at,
+  });
+
+/**
+ * Copies seals to R2 that aren't there yet: the newest `recent` days, so one missed write is made
+ * up by the next run. An existing copy is never written again (the lock would refuse it anyway).
+ */
+export async function anchorSeals(db: D1Database, bucket: R2Bucket, recent = 40): Promise<number> {
+  const { results } = await db
+    .prepare(
+      'SELECT day, events, prev_hash, hash, sealed_at FROM audit_seals ORDER BY day DESC LIMIT ?',
+    )
+    .bind(recent)
+    .all<AuditSeal>();
+  let written = 0;
+  for (const seal of results) {
+    if (await bucket.head(anchorKey(seal.day))) continue;
+    await bucket.put(anchorKey(seal.day), anchorBody(seal), {
+      httpMetadata: { contentType: 'application/json' },
+    });
+    written++;
+  }
+  return written;
+}
+
 /** Seals every whole day not sealed yet (at most a month per run). Returns how many it sealed. */
 export async function sealAuditDays(db: D1Database, at: number): Promise<number> {
   const last = await db
@@ -111,14 +147,21 @@ export interface SealCheck {
   /** Days whose events were hashed again for this check (the most recent ones). */
   recomputed: number;
   /** The first day that doesn't match, and why; null when everything checked holds. */
-  broken: { day: string; reason: 'chain' | 'events' } | null;
+  broken: { day: string; reason: 'chain' | 'events' | 'anchor' } | null;
+  /** Whether the copies in R2 were compared (only on the daily check). */
+  anchored: boolean;
 }
 
 /**
  * Checks the chain: every seal points to the one before, and the most recent `recompute` days
  * still hash to what was sealed. Older days are covered by the chain and the weekly email.
  */
-export async function checkAuditSeals(db: D1Database, recompute = 60): Promise<SealCheck> {
+export async function checkAuditSeals(
+  db: D1Database,
+  recompute = 60,
+  /** With the bucket: every seal must have its copy, the same, and no copy may lack a seal. */
+  bucket: R2Bucket | null = null,
+): Promise<SealCheck> {
   const { results: seals } = await db
     .prepare('SELECT day, events, prev_hash, hash, sealed_at FROM audit_seals ORDER BY day')
     .all<AuditSeal>();
@@ -143,11 +186,44 @@ export async function checkAuditSeals(db: D1Database, recompute = 60): Promise<S
       }
     }
   }
+  if (!broken && bucket) broken = await compareAnchors(seals, bucket);
   const latest = seals[seals.length - 1];
   return {
     latest: latest ? { day: latest.day, hash: latest.hash, events: latest.events } : null,
     sealedDays: seals.length,
     recomputed: broken ? 0 : recent.length,
     broken,
+    anchored: bucket !== null,
   };
+}
+
+/**
+ * The database's seals against their copies in R2. The newest day may not be copied yet (it was
+ * sealed this run); any other missing, different or extra copy is a mismatch.
+ */
+async function compareAnchors(seals: AuditSeal[], bucket: R2Bucket): Promise<SealCheck['broken']> {
+  const copied = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: 'seals/', ...(cursor ? { cursor } : {}) });
+    for (const object of page.objects) copied.add(object.key);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  const sealed = new Set(seals.map((seal) => anchorKey(seal.day)));
+  const extra = [...copied].filter((key) => !sealed.has(key)).sort()[0];
+  if (extra) return { day: extra.slice('seals/'.length, -'.json'.length), reason: 'anchor' };
+  for (const [index, seal] of seals.entries()) {
+    const key = anchorKey(seal.day);
+    if (!copied.has(key)) {
+      if (index === seals.length - 1) continue;
+      return { day: seal.day, reason: 'anchor' };
+    }
+  }
+  // The copies' content, for the most recent two months (older ones are fixed by the chain).
+  for (const seal of seals.slice(-60)) {
+    const copy = await bucket.get(anchorKey(seal.day));
+    if (copy && (await copy.text()) !== anchorBody(seal))
+      return { day: seal.day, reason: 'anchor' };
+  }
+  return null;
 }
