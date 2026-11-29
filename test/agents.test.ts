@@ -215,6 +215,8 @@ describe('my claims and earnings', () => {
       payouts: [],
       pending_kurus: 0,
       paid_kurus: 0,
+      years: [],
+      unregistered_limit_kurus: 0,
     });
   });
 });

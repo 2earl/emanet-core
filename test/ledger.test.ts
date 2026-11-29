@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { earnings } from '../src/agents';
+import { listPayouts } from '../src/control';
 import { getCase, upsertCase } from '../src/cases';
 import { addEvidence, claimVehicle, recordSighting } from '../src/claims';
 import {
@@ -291,6 +293,14 @@ describe('from delivery to payout', () => {
       .first<{ document_no: string; document_at: number }>();
     expect(sent?.document_no).toMatch(/^GP-\d{4}-\d{6}$/);
     expect(sent?.document_at).toBe(T0 + DAYS(8));
+    // The agent's year, for their own return: earned, withheld, on a gider pusulası.
+    const year = unwrap(await earnings(db(), agent)).years[0];
+    expect(year).toMatchObject({ payouts: 1, gross_kurus: 750_000, withholding_kurus: 150_000 });
+    expect(year?.unregistered_gross_kurus).toBe(750_000);
+    const row = (await listPayouts(db(), null)).find(
+      (p) => (p as { id: string }).id === delivery.payout.id,
+    );
+    expect(row).toMatchObject({ year_unregistered_gross_kurus: 750_000 });
 
     // The books balance.
     const rows = await trialBalance(db());
