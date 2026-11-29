@@ -552,11 +552,27 @@ export async function recordSighting(
   db: D1Database,
   agentId: string,
   claimId: string,
-  sighting: { lat: number; lng: number; accuracy_m?: number; taken_at: number },
+  sighting: {
+    lat: number;
+    lng: number;
+    accuracy_m?: number;
+    taken_at: number;
+    /** The photo's SHA-256: when that photo is already this claim's, the sighting is too. */
+    photo_sha256?: string;
+  },
   at: number,
-): Promise<Result<Claim>> {
+): Promise<Result<Claim & { repeated?: true }>> {
   const claim = await openClaim(db, agentId, claimId, at);
   if (!claim) return fail('not_found');
+  // A phone that lost its connection after we had the sighting sends it again: the same photo
+  // means the same sighting, so nothing is added twice.
+  if (typeof sighting.photo_sha256 === 'string' && /^[0-9a-f]{64}$/.test(sighting.photo_sha256)) {
+    const seen = await db
+      .prepare('SELECT 1 FROM evidence WHERE claim_id = ? AND sha256 = ?')
+      .bind(claimId, sighting.photo_sha256)
+      .first();
+    if (seen) return ok({ ...claim, repeated: true as const });
+  }
   // Values arrive over RPC from a phone: NaN passes a plain range check.
   if (
     !Number.isFinite(sighting.lat) ||
@@ -630,7 +646,7 @@ export async function addEvidence(
     exif_lng?: number;
   },
   at: number,
-): Promise<Result<{ id: string }>> {
+): Promise<Result<{ id: string; repeated?: true }>> {
   const claim = await openClaim(db, agentId, claimId, at);
   if (!claim) return fail('not_found');
   if (claim.state !== 'reporting') return fail('no_sighting');
@@ -676,6 +692,15 @@ export async function addEvidence(
     ]);
   } catch (error) {
     if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) {
+      // The same photo sent again for the same claim and purpose (a phone that lost the answer)
+      // is the one already recorded; anywhere else it is a photo used before.
+      const held = await db
+        .prepare('SELECT id, claim_id, kind FROM evidence WHERE sha256 = ?')
+        .bind(evidence.sha256)
+        .first<{ id: string; claim_id: string; kind: string }>();
+      if (held && held.claim_id === claimId && held.kind === evidence.kind) {
+        return ok({ id: held.id, repeated: true as const });
+      }
       return fail('duplicate_photo');
     }
     throw error;

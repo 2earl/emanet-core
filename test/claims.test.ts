@@ -198,10 +198,41 @@ describe('hunts and claims', () => {
     expect(found.state).toBe('reporting');
     expect(found.expires_at).toBe(T0 + 32 * HOUR);
 
-    unwrap(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR));
-    expect(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR)).toMatchObject({
-      error: 'duplicate_photo',
+    const first = unwrap(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR));
+    // Sent again for the same purpose: the one recorded. For another purpose: refused.
+    expect(await addEvidence(db(), agent, claim.id, photo, T0 + 20 * HOUR)).toEqual({
+      ok: true,
+      value: { id: first.id, repeated: true },
     });
+    expect(
+      await addEvidence(db(), agent, claim.id, { ...photo, kind: 'tow_report' }, T0 + 20 * HOUR),
+    ).toMatchObject({ error: 'duplicate_photo' });
+
+    // The same sighting sent again with its photo (a phone that lost the answer) adds nothing.
+    const count = async () =>
+      (
+        await db()
+          .prepare('SELECT count(*) AS n FROM sightings WHERE claim_id = ?')
+          .bind(claim.id)
+          .first<{ n: number }>()
+      )?.n;
+    expect(await count()).toBe(1);
+    const again = { lat: 41.02, lng: 29.01, taken_at: T0 + 20 * HOUR, photo_sha256: photo.sha256 };
+    expect(
+      unwrap(await recordSighting(db(), agent, claim.id, again, T0 + 21 * HOUR)),
+    ).toMatchObject({ repeated: true });
+    expect(await count()).toBe(1);
+    // Another photo is another sighting.
+    unwrap(
+      await recordSighting(
+        db(),
+        agent,
+        claim.id,
+        { ...again, photo_sha256: hash() },
+        T0 + 21 * HOUR,
+      ),
+    );
+    expect(await count()).toBe(2);
   });
 
   it('ends claims on a vehicle whose last case is withdrawn, without a cooldown', async () => {

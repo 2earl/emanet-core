@@ -25,6 +25,7 @@ import { mailRoutes, setMailRoute } from './mail-routes';
 import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { auditStatement } from './audit';
+import { checkAuditSeals, sealAuditDays } from './audit-seal';
 import { deleteOrganization, deleteUser, exportUser } from './account-events';
 import {
   answeredRequests,
@@ -171,6 +172,7 @@ import {
   supportReplyMail,
   supportStaffMail,
   webhookDisabledMail,
+  auditSealMail,
   type MailLocale,
   type Send,
 } from './mail';
@@ -1018,7 +1020,13 @@ export class FieldApi extends WorkerEntrypoint<Env> {
   async sighting(
     agentId: string,
     claimId: string,
-    sighting: { lat: number; lng: number; accuracy_m?: number; taken_at: number },
+    sighting: {
+      lat: number;
+      lng: number;
+      accuracy_m?: number;
+      taken_at: number;
+      photo_sha256?: string;
+    },
   ) {
     return recordSighting(this.env.DB, agentId, claimId, sighting, now());
   }
@@ -1929,6 +1937,14 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return ok(await opsOverview(this.env.DB, now()));
   }
 
+  /**
+   * The audit log's seals: the latest, and whether the chain holds. Cheap: the day hashes are
+   * recomputed by the daily cron, not here.
+   */
+  async auditSeals() {
+    return ok(await checkAuditSeals(this.env.DB, 0));
+  }
+
   async reportError(event: string, detail: string) {
     await reportOps(this.env, 'merkez', event, detail);
   }
@@ -2141,6 +2157,27 @@ export default {
             (url, init) => fetch(url, init),
             at,
           ),
+      ],
+      [
+        'auditSeal',
+        async () => {
+          await sealAuditDays(env.DB, at);
+          if (!isDigestTime(at)) return;
+          // Once a day the recent days are hashed again; a mismatch fails the job, which the
+          // System page and the alert email show.
+          const check = await checkAuditSeals(env.DB);
+          if (check.broken) {
+            const error = new Error(`audit seal broken on ${check.broken.day}`);
+            error.name = 'AuditSealBroken';
+            throw error;
+          }
+          // Mondays: the latest hash to staff's mailbox, a copy outside the database.
+          if (check.latest && new Date(at * 1000).getUTCDay() === 1) {
+            await mailer(env)(
+              auditSealMail(env.STAFF_EMAIL, check.latest, `${env.MERKEZ_ORIGIN}/system`),
+            );
+          }
+        },
       ],
       ['alerts', () => alertOps(env.DB, mailer(env), env.STAFF_EMAIL, env.MERKEZ_ORIGIN, at)],
     ];
