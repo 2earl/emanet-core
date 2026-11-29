@@ -25,6 +25,7 @@ import { mailRoutes, setMailRoute } from './mail-routes';
 import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { auditStatement } from './audit';
+import { open } from './pii';
 import { mailFailures, mailProblem, purgeMailFailures } from './mail';
 import { anchorSeals, checkAuditSeals, sealAuditDays } from './audit-seal';
 import { destructionRegister, recordReportedDestruction } from './destruction';
@@ -145,6 +146,8 @@ import {
   setInvoiceNumber,
   markPayoutSent,
   orderPayout,
+  payoutDocument,
+  recordPayoutDocument,
   recordReceipt,
   setPayoutRule,
   trialBalance,
@@ -1007,6 +1010,33 @@ export class FieldApi extends WorkerEntrypoint<Env> {
     return earnings(this.env.DB, agentId);
   }
 
+  /**
+   * One of the agent's payments with what their document needs, and Emanet's details to bill.
+   * The agent's own ID number isn't part of it: they know it.
+   */
+  async payoutDocument(agentId: string, payoutId: string) {
+    const doc = await payoutDocument(this.env.DB, payoutId);
+    if (!doc.ok || doc.value.agent.id !== agentId) return fail('not_found');
+    const { tckn_enc: sealed, ...rest } = doc.value;
+    // Whether the ID number a gider pusulası needs is on record (the number stays sealed).
+    return ok({ ...rest, id_on_record: sealed !== null, bill_to: await provider(this.env.DB) });
+  }
+
+  /** The number and date of the agent's own e-Fatura or e-SMM for a payment. */
+  async recordPayoutDocument(
+    agentId: string,
+    payoutId: string,
+    input: { number: string; date: string },
+  ) {
+    return recordPayoutDocument(
+      this.env.DB,
+      { kind: 'agent', id: agentId },
+      payoutId,
+      input,
+      now(),
+    );
+  }
+
   // ---- Support desk (docs/DESIGN.md §20) ----
 
   /** Turkey's provinces and their districts, for the forms that ask for a city. */
@@ -1587,6 +1617,44 @@ export class ControlApi extends WorkerEntrypoint<Env> {
 
   async orderPayout(staffId: string, payoutId: string) {
     return orderPayout(this.env.DB, staffId, payoutId, now());
+  }
+
+  /** The agent's e-Fatura or e-SMM for a payment, entered by staff. */
+  async recordPayoutDocument(
+    staffId: string,
+    payoutId: string,
+    input: { number: string; date: string },
+  ) {
+    return recordPayoutDocument(
+      this.env.DB,
+      { kind: 'staff', id: staffId },
+      payoutId,
+      input,
+      now(),
+    );
+  }
+
+  /**
+   * A payment's tax document for staff: the gider pusulası to print (with the agent's ID number,
+   * opened for it and recorded), or the agent's own document.
+   */
+  async payoutDocument(staffId: string, payoutId: string) {
+    const doc = await payoutDocument(this.env.DB, payoutId);
+    if (!doc.ok) return doc;
+    const { tckn_enc: sealed, ...rest } = doc.value;
+    let tckn: string | null = null;
+    if (sealed && rest.document_kind === 'gider_pusulasi') {
+      const opened = await open(sealed, `agent:${rest.agent.id}:tckn`);
+      tckn = typeof opened === 'string' ? opened : null;
+      await auditStatement(
+        this.env.DB,
+        now(),
+        `staff:${staffId}`,
+        'payout.document_read',
+        `payout:${payoutId}`,
+      ).run();
+    }
+    return ok({ ...rest, agent: { ...rest.agent, tckn }, issuer: await provider(this.env.DB) });
   }
 
   async markPayoutSent(staffId: string, payoutId: string, bankRef: string) {
@@ -2173,6 +2241,7 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       kepAddress: string | null;
       eInvoice: boolean;
       reconfirmDays: number;
+      kdvWithholdingTenths?: number;
     },
   ) {
     return updatePartner(this.env.DB, staffId, partnerId, input, now());

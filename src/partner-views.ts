@@ -152,6 +152,10 @@ export interface PartnerInvoice {
   issued_at: number;
   net_kurus: number;
   kdv_kurus: number;
+  /** KDV tevkifatı in tenths (5 = 5/10), and the VAT the partner pays to the tax office itself. */
+  kdv_withholding_tenths: number;
+  kdv_withheld_kurus: number;
+  /** What the partner pays us. */
   total_kurus: number;
   paid_kurus: number;
   status: 'issued' | 'paid' | 'cancelled';
@@ -164,7 +168,8 @@ export async function invoices(
 ): Promise<Result<PartnerInvoice[]>> {
   const { results } = await db
     .prepare(
-      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.total_kurus, i.paid_kurus,
+      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.kdv_withholding_tenths,
+         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus,
          i.status, (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
        FROM invoices i WHERE i.partner_id = ? ORDER BY i.issued_at DESC LIMIT 500`,
     )
@@ -189,7 +194,8 @@ export async function invoice(
 ): Promise<Result<PartnerInvoice & { lines: InvoiceLine[] }>> {
   const head = await db
     .prepare(
-      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.total_kurus, i.paid_kurus,
+      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.kdv_withholding_tenths,
+         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus,
          i.status, (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
        FROM invoices i WHERE i.id = ? AND i.partner_id = ?`,
     )

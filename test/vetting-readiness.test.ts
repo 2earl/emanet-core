@@ -215,6 +215,12 @@ describe('the accountant’s month', () => {
     expect(
       month.withholding.find((w) => w.tax_profile === 'individual')?.payouts,
     ).toBeGreaterThanOrEqual(2);
+    // Withholding credited this month goes on this month's return, due the 26th of the next.
+    expect(month.muhtasar.due).toMatch(/^\d{4}-\d{2}-26$/);
+    expect(month.muhtasar.withheld_kurus).toBeGreaterThanOrEqual(200);
+    expect(month.kdv.sales_kdv_due_kurus).toBe(
+      month.kdv.sales_kdv_kurus - month.kdv.withheld_by_buyers_kurus,
+    );
     expect(unwrap(await agentProfile(db(), id)).address).toContain('Örnek Mah.');
   });
 });

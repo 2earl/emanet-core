@@ -18,8 +18,17 @@ import { fail, ok, type Result } from './result';
 /** What an applicant accepts: the agent agreement's version (src/agent-agreement.ts). */
 export const TERMS_VERSION = AGREEMENT_VERSION;
 
-export type TaxProfile = 'individual' | 'sole_trader' | 'company';
-const TAX_PROFILES: readonly TaxProfile[] = ['individual', 'sole_trader', 'company'];
+import {
+  REGIMES,
+  regimeFor,
+  TAX_PROFILES,
+  taxClassOf,
+  type TaxClass,
+  type TaxProfile,
+  type TaxRegime,
+} from './tax';
+
+export type { TaxProfile } from './tax';
 
 export interface AgentProfile {
   status: AgentStatus;
@@ -34,6 +43,10 @@ export interface AgentProfile {
   id_given: boolean;
   birth_year: number | null;
   tax_profile: TaxProfile;
+  /** Within the profile: not registered / esnaf muafiyeti, commercial / profession (src/tax.ts). */
+  tax_regime: TaxRegime | null;
+  /** What the two together mean for a payment: the document and the withholding. */
+  tax_class: TaxClass;
   vkn: string | null;
   terms_version: string | null;
   current_terms: string;
@@ -52,7 +65,7 @@ export interface AgentProfile {
 export async function agentProfile(db: D1Database, agentId: string): Promise<Result<AgentProfile>> {
   const row = await db
     .prepare(
-      `SELECT status, legal_name, city, phone, iban, iban_verified_at, tax_profile, vkn,
+      `SELECT status, legal_name, city, phone, iban, iban_verified_at, tax_profile, tax_regime, vkn,
          terms_version, submitted_at, strikes, email, email_verified_at, tckn_hash, birth_year,
          review_note, address, erased_at,
          (SELECT count(*) FROM agent_requests r WHERE r.agent_id = a.user_id AND r.status = 'open') AS requests_open,
@@ -68,6 +81,7 @@ export async function agentProfile(db: D1Database, agentId: string): Promise<Res
       iban: string | null;
       iban_verified_at: number | null;
       tax_profile: TaxProfile;
+      tax_regime: TaxRegime | null;
       vkn: string | null;
       terms_version: string | null;
       submitted_at: number | null;
@@ -94,6 +108,8 @@ export async function agentProfile(db: D1Database, agentId: string): Promise<Res
     id_given: row.tckn_hash !== null,
     birth_year: row.birth_year,
     tax_profile: row.tax_profile,
+    tax_regime: regimeFor(row.tax_profile, row.tax_regime),
+    tax_class: taxClassOf(row.tax_profile, row.tax_regime),
     vkn: row.vkn,
     terms_version: row.terms_version,
     current_terms: TERMS_VERSION,
@@ -133,6 +149,8 @@ export interface ProfileInput {
   phone: string;
   iban: string;
   taxProfile: TaxProfile;
+  /** One of REGIMES[taxProfile]; left out, the profile's first (not registered, commercial). */
+  taxRegime?: TaxRegime | null;
   vkn?: string | null;
   /** T.C. kimlik no: needed once; afterwards only when it has to change (before activation). */
   tckn?: string | null;
@@ -169,6 +187,14 @@ export async function updateProfile(
   const iban = normalizeIban(input.iban);
   if (!iban) return fail('invalid_iban');
   if (!TAX_PROFILES.includes(input.taxProfile)) return fail('invalid_tax_profile');
+  if (
+    input.taxRegime !== undefined &&
+    input.taxRegime !== null &&
+    !REGIMES[input.taxProfile].includes(input.taxRegime)
+  ) {
+    return fail('invalid_tax_regime');
+  }
+  const taxRegime = regimeFor(input.taxProfile, input.taxRegime ?? profile.tax_regime);
   const vkn = input.vkn?.trim() ? input.vkn.trim() : null;
   if (input.taxProfile !== 'individual' && (!vkn || !/^\d{10,11}$/.test(vkn))) {
     return fail('invalid_vkn');
@@ -241,6 +267,7 @@ export async function updateProfile(
     ((legalName !== profile.legal_name && !asked.has('legal_name')) ||
       (city !== profile.city && !asked.has('city')) ||
       ((input.taxProfile !== profile.tax_profile ||
+        taxRegime !== profile.tax_regime ||
         (input.taxProfile === 'individual' ? null : vkn) !== profile.vkn) &&
         !asked.has('tax')))
   ) {
@@ -251,7 +278,8 @@ export async function updateProfile(
     await db.batch([
       db
         .prepare(
-          `UPDATE agents SET legal_name = ?, city = ?, phone = ?, iban = ?, tax_profile = ?, vkn = ?,
+          `UPDATE agents SET legal_name = ?, city = ?, phone = ?, iban = ?, tax_profile = ?,
+             tax_regime = ?, vkn = ?,
              iban_verified_at = CASE WHEN ? THEN NULL ELSE iban_verified_at END,
              phone_verified_at = CASE WHEN phone IS ? THEN phone_verified_at ELSE NULL END,
              tckn_hash = coalesce(?, tckn_hash), tckn_enc = coalesce(?, tckn_enc),
@@ -265,6 +293,7 @@ export async function updateProfile(
           phone,
           iban,
           input.taxProfile,
+          taxRegime,
           input.taxProfile === 'individual' ? null : vkn,
           ibanChanged ? 1 : 0,
           phone,
@@ -385,10 +414,19 @@ export interface Earnings {
     plate: string | null;
     gross_kurus: number;
     withholding_kurus: number;
+    /** VAT on the agent's own document (only for an agent registered for VAT). */
+    kdv_kurus: number;
     net_kurus: number;
     status: string;
     created_at: number;
     updated_at: number;
+    tax_class: string | null;
+    withholding_bp: number;
+    withholding_basis: string | null;
+    /** Who issues the document for this payment: the agent (e-Fatura, e-SMM) or Emanet. */
+    document_kind: string | null;
+    document_no: string | null;
+    document_at: number | null;
   }[];
   /** Net amounts by state: owed but not yet paid, and paid. */
   pending_kurus: number;
@@ -398,8 +436,9 @@ export interface Earnings {
 export async function earnings(db: D1Database, agentId: string): Promise<Result<Earnings>> {
   const { results } = await db
     .prepare(
-      `SELECT po.id, p.plate, po.gross_kurus, po.withholding_kurus, po.net_kurus, po.status,
-         po.created_at, po.updated_at
+      `SELECT po.id, p.plate, po.gross_kurus, po.withholding_kurus, po.kdv_kurus, po.net_kurus,
+         po.status, po.created_at, po.updated_at, po.tax_class, po.withholding_bp,
+         po.withholding_basis, po.document_kind, po.document_no, po.document_at
        FROM payouts po
        LEFT JOIN vehicle_plates p ON p.vehicle_id = po.vehicle_id AND p.valid_to IS NULL
        WHERE po.agent_id = ? ORDER BY po.created_at DESC LIMIT 200`,
