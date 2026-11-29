@@ -186,6 +186,10 @@ describe('onboarding', () => {
 
     const staffView = unwrap(await onboardingForStaff(db(), id));
     expect(staffView.status).toBe('signed');
+    // No documents were uploaded in this run: the company still owes them.
+    expect(staffView.journey).toMatchObject({ phase: 'documents', turn: 'company' });
+    const listed = unwrap(await listOnboardings(db(), 'signed')).find((o) => o.id === id);
+    expect(listed?.journey.phase).toBe('documents');
     expect(staffView.contract_text).toContain('Örnek Bank A.Ş.');
     expect(staffView.contract_text).toContain('Ford: 20.000,00 TL');
 
