@@ -1,3 +1,4 @@
+import { auditStatement } from './audit';
 /**
  * Emanet's email to companies being onboarded, and to 2earl's staff about them. Cloudflare Email
  * Service (the MAILER binding), from noreply@emanet.dev; replies reach iletisim@emanet.dev, the
@@ -126,6 +127,60 @@ export function html(mail: Mail): string {
   return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(mail.subject)}</title></head><body style="margin:0;padding:0;background:${GROUND};font-family:${FONT};color:${INK}"><div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(mail.paragraphs[0] ?? '')}</div><table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:${GROUND}"><tr><td align="center" style="padding:28px 12px"><table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:580px"><tr><td style="padding:0 4px 14px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="width:26px;height:26px;background:${MARK};border-radius:7px;font-size:0;line-height:0">&nbsp;</td><td style="padding-left:10px;font-family:${FONT};font-size:19px;font-weight:700;color:${INK}">Emanet${product}</td></tr></table></td></tr><tr><td style="background:#ffffff;border:1px solid ${LINE};border-top:4px solid ${ACTION};border-radius:12px;padding:28px 28px 20px"><h1 style="margin:0 0 18px;font-family:${FONT};font-size:21px;line-height:1.3;font-weight:700;color:${INK}">${esc(mail.subject)}</h1>${mail.paragraphs.map(p).join('')}${code}${rows}${button}${after}</td></tr><tr><td style="padding:16px 4px 0;font-size:12px;line-height:1.6;color:${MUTED}">${frame.about}<br><a href="https://emanet.dev" style="color:${MUTED}">emanet.dev</a> · <a href="https://emanet.dev/gizlilik" style="color:${MUTED}">${frame.privacy}</a> · <a href="mailto:${REPLY_TO}" style="color:${MUTED}">${frame.contact}</a></td></tr></table></td></tr></table></body></html>`;
 }
 
+/**
+ * Keeps track of addresses mail can't reach (Merkez → System shows them): a failure is counted
+ * against the address, an accepted email clears it. Never stops a send itself.
+ */
+async function noteDelivery(db: D1Database, to: string, code: string | null): Promise<void> {
+  const address = to.trim().toLowerCase();
+  const at = Math.floor(Date.now() / 1000);
+  try {
+    if (code === null) {
+      await db.prepare('DELETE FROM mail_failures WHERE address = ?').bind(address).run();
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO mail_failures (address, code, failures, first_at, last_at) VALUES (?, ?, 1, ?, ?)
+           ON CONFLICT (address) DO UPDATE SET code = excluded.code, failures = failures + 1,
+             last_at = excluded.last_at`,
+        )
+        .bind(address, code.slice(0, 60), at, at)
+        .run();
+    }
+  } catch {
+    // The record is a convenience; the email's own outcome stands.
+  }
+}
+
+/** Addresses mail couldn't reach, most recent first (Merkez → System). */
+export async function mailFailures(
+  db: D1Database,
+): Promise<
+  { address: string; code: string; failures: number; first_at: number; last_at: number }[]
+> {
+  const { results } = await db
+    .prepare(
+      'SELECT address, code, failures, first_at, last_at FROM mail_failures ORDER BY last_at DESC LIMIT 200',
+    )
+    .all<{ address: string; code: string; failures: number; first_at: number; last_at: number }>();
+  return results;
+}
+
+/** Cron: failures nobody saw again for 90 days are forgotten, and the deletion recorded. */
+export async function purgeMailFailures(db: D1Database, at: number): Promise<number> {
+  const result = await db
+    .prepare('DELETE FROM mail_failures WHERE last_at < ?')
+    .bind(at - 90 * 86_400)
+    .run();
+  const n = result.meta.changes;
+  if (n > 0) {
+    await auditStatement(db, at, 'system', 'retention.mail_failures_purged', 'mail_failures', {
+      records: n,
+    }).run();
+  }
+  return n;
+}
+
 export function mailer(env: Env): Send {
   return async (mail) => {
     try {
@@ -139,10 +194,13 @@ export function mailer(env: Env): Send {
         text: text(mail),
         html: html(mail),
       });
+      await noteDelivery(env.DB, mail.to, null);
       return true;
     } catch (error) {
       const code = (error as { code?: unknown }).code;
-      console.error('email failed', typeof code === 'string' ? code : 'unknown');
+      const name = typeof code === 'string' ? code : 'unknown';
+      console.error('email failed', name);
+      await noteDelivery(env.DB, mail.to, name);
       return false;
     }
   };

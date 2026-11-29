@@ -25,6 +25,7 @@ import { mailRoutes, setMailRoute } from './mail-routes';
 import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { auditStatement } from './audit';
+import { mailFailures, purgeMailFailures } from './mail';
 import { anchorSeals, checkAuditSeals, sealAuditDays } from './audit-seal';
 import { destructionRegister, recordReportedDestruction } from './destruction';
 import { processingInventory } from './inventory';
@@ -1990,6 +1991,11 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return ok(await opsOverview(this.env.DB, now()));
   }
 
+  /** Addresses mail couldn't reach lately (suppressed after a bounce or a complaint, or refused). */
+  async mailFailures() {
+    return ok(await mailFailures(this.env.DB));
+  }
+
   /**
    * The audit log's seals: the latest, and whether the chain holds. Cheap: the day hashes are
    * recomputed by the daily cron, not here.
@@ -2234,6 +2240,7 @@ export default {
         },
       ],
       ['breaches', () => watchBreaches(env.DB, at)],
+      ['mailFailures', () => purgeMailFailures(env.DB, at)],
       ['alerts', () => alertOps(env.DB, mailer(env), env.STAFF_EMAIL, env.MERKEZ_ORIGIN, at)],
     ];
     ctx.waitUntil(

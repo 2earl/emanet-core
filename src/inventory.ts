@@ -245,6 +245,7 @@ export const INVENTORY: readonly InventoryEntry[] = [
     categories: [
       'İşlem güvenliği: hesap kimliği, yapılan işlem, konusu, zaman (denetim kaydı, günlük mühürlü)',
       'Hata kayıtları: yalnızca olay ve hata adı (kişisel veri içermez)',
+      'E-posta teslim sorunları: ulaşılamayan adres, hata kodu, sayısı (son hatadan 90 gün sonra ya da adrese bir e-posta ulaşınca silinir)',
       'Oturum: oturum çerezi (en çok 30 gün)',
     ],
     special: null,
