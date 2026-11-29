@@ -509,6 +509,8 @@ describe('the audit log', () => {
     unwrap(await api.recordIntegration(partner.orgId, 'user-1', 'key_created', 'sa_abc'));
     // A key's ways to sign in or its state changed (login service accounts, 2026-11-29).
     unwrap(await api.recordIntegration(partner.orgId, 'user-1', 'key_changed', 'sa_abc'));
+    // Deliveries sent again from the Webhooks page (2026-11-29).
+    unwrap(await api.recordIntegration(partner.orgId, 'user-1', 'webhook_resent', 'wh_1: 3'));
     expect(await api.recordIntegration(partner.orgId, 'user-1', 'drop_tables', 'x')).toMatchObject({
       error: 'invalid_action',
     });
