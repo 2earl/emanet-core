@@ -10,6 +10,7 @@
  *
  * The link's secret is only in the email: the database keeps its SHA-256. Every step is audited.
  */
+import { companyJourneyOf, type CompanyJourney } from './company-journey';
 import { accountDeleted } from './deleted-accounts';
 import { auditStatement, auditStatementIf } from './audit';
 import { partnerByOrg, type PartnerKind } from './cases';
@@ -141,6 +142,8 @@ export interface Onboarding {
   partner_id: string | null;
   documents: OnboardingDocument[];
   updated_at: number;
+  /** Where it stands, step by step, and whose move it is (src/company-journey.ts). */
+  journey: CompanyJourney;
 }
 
 const COLUMNS = `id, kind, company, contact_name, contact_email, locale, price_list, reconfirm_days, note,
@@ -160,6 +163,8 @@ async function documentsOf(db: D1Database, id: string): Promise<OnboardingDocume
 }
 
 async function view(db: D1Database, row: Row): Promise<Onboarding & { note: string | null }> {
+  const [documents, company] = await Promise.all([documentsOf(db, row.id), provider(db)]);
+  const kinds = new Set(documents.map((d) => d.kind));
   return {
     id: row.id,
     kind: row.kind,
@@ -186,8 +191,16 @@ async function view(db: D1Database, row: Row): Promise<Onboarding & { note: stri
     decided_at: row.decided_at,
     decision_reason: row.decision_reason,
     partner_id: row.partner_id,
-    documents: await documentsOf(db, row.id),
+    documents,
     updated_at: row.updated_at,
+    journey: companyJourneyOf({
+      status: row.status,
+      org: row.org_id !== null,
+      details: row.details !== null,
+      documents: REQUIRED_DOCUMENTS.every((kind) => kinds.has(kind)),
+      signed: row.signed_at !== null,
+      provider: company !== null,
+    }),
   };
 }
 
@@ -365,19 +378,41 @@ export async function listOnboardings(
   db: D1Database,
   status: OnboardingStatus | null,
 ): Promise<Result<Omit<Onboarding, 'documents' | 'details' | 'price_list'>[]>> {
-  const { results } = await db
-    .prepare(
-      `SELECT id, kind, company, contact_name, contact_email, locale, reconfirm_days, status, invited_by,
-         invited_at, sent_at, expires_at, claimed_by, org_id, contract_version, contract_sha256,
-         signer_name, signer_title, signed_at, decided_at, decision_reason, partner_id, updated_at,
-         json_extract(details, '$.legalName') AS legal_name
-       FROM onboardings WHERE (?1 IS NULL OR status = ?1)
-       ORDER BY CASE status WHEN 'signed' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'invited' THEN 2 ELSE 3 END,
-         updated_at DESC LIMIT 500`,
-    )
-    .bind(status)
-    .all<Omit<Onboarding, 'documents' | 'details' | 'price_list'>>();
-  return ok(results);
+  const [{ results }, company] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, kind, company, contact_name, contact_email, locale, reconfirm_days, status, invited_by,
+           invited_at, sent_at, expires_at, claimed_by, org_id, contract_version, contract_sha256,
+           signer_name, signer_title, signed_at, decided_at, decision_reason, partner_id, updated_at,
+           json_extract(details, '$.legalName') AS legal_name, details IS NOT NULL AS has_details,
+           (SELECT count(DISTINCT d.kind) FROM onboarding_documents d
+              WHERE d.onboarding_id = onboardings.id AND d.kind IN (${REQUIRED_DOCUMENTS.map((kind) => `'${kind}'`).join(', ')})) AS required_documents
+         FROM onboardings WHERE (?1 IS NULL OR status = ?1)
+         ORDER BY CASE status WHEN 'signed' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'invited' THEN 2 ELSE 3 END,
+           updated_at DESC LIMIT 500`,
+      )
+      .bind(status)
+      .all<
+        Omit<Onboarding, 'documents' | 'details' | 'price_list' | 'journey'> & {
+          has_details: number;
+          required_documents: number;
+        }
+      >(),
+    provider(db),
+  ]);
+  return ok(
+    results.map(({ has_details, required_documents, ...row }) => ({
+      ...row,
+      journey: companyJourneyOf({
+        status: row.status,
+        org: row.org_id !== null,
+        details: has_details === 1,
+        documents: required_documents === REQUIRED_DOCUMENTS.length,
+        signed: row.signed_at !== null,
+        provider: company !== null,
+      }),
+    })),
+  );
 }
 
 export async function onboardingForStaff(
