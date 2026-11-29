@@ -9,6 +9,7 @@
  */
 import { opsAlertMail, type Send } from './mail';
 import { newId } from './result';
+import { waitingApplications } from './journey';
 import { readSettings } from './settings';
 
 export type OpsSource = 'core' | 'kurumsal' | 'merkez' | 'saha' | 'web';
@@ -147,8 +148,7 @@ export async function opsOverview(db: D1Database, at: number): Promise<OpsOvervi
            (SELECT min(created_at) FROM review_items WHERE status = 'open') AS oldest_review_at,
            (SELECT count(*) FROM erased_files WHERE erased_at IS NULL) AS files_due,
            (SELECT count(*) FROM privacy_requests WHERE status = 'open') AS requests_open,
-           (SELECT count(*) FROM privacy_requests WHERE status = 'open' AND due_at < ?) AS requests_overdue,
-           (SELECT count(*) FROM agents WHERE status = 'kyc_pending') AS agents_waiting`,
+           (SELECT count(*) FROM privacy_requests WHERE status = 'open' AND due_at < ?) AS requests_overdue`,
       )
       .bind(at),
   ]);
@@ -156,13 +156,16 @@ export async function opsOverview(db: D1Database, at: number): Promise<OpsOvervi
     events: (events?.results ?? []) as OpsOverview['events'],
     heartbeats: (heartbeats?.results ?? []) as OpsOverview['heartbeats'],
     last_day: (day?.results ?? []) as OpsOverview['last_day'],
-    queues: ((queues?.results ?? [])[0] ?? {
-      oldest_review_at: null,
-      files_due: 0,
-      requests_open: 0,
-      requests_overdue: 0,
-      agents_waiting: 0,
-    }) as OpsOverview['queues'],
+    queues: {
+      ...((queues?.results ?? [])[0] ?? {
+        oldest_review_at: null,
+        files_due: 0,
+        requests_open: 0,
+        requests_overdue: 0,
+      }),
+      // Applications whose move is the team's (src/journey.ts), not every one in progress.
+      agents_waiting: (await waitingApplications(db, at)).staff,
+    } as OpsOverview['queues'],
   };
 }
 

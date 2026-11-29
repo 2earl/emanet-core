@@ -318,7 +318,7 @@ export async function submitApplication(
         `UPDATE agents SET status = 'kyc_pending', terms_version = ?, terms_accepted_at = ?,
            submitted_at = ?, updated_at = ?, review_note = NULL, call_at = NULL,
            call_booked_by = NULL, call_booked_at = NULL, call_reply = NULL, call_reply_note = NULL,
-           call_replied_at = NULL
+           call_replied_at = NULL, call_reminded_at = NULL, call_nudged_at = NULL
          WHERE user_id = ? AND status = 'applied'`,
       )
       .bind(termsVersion, at, at, at, agentId),

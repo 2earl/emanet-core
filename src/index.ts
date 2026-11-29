@@ -256,7 +256,7 @@ import {
   type SettingKey,
 } from './settings';
 import { activationChecklist, approvalChecklist } from './activation';
-import { agentJourney, answerCall, bookCall, callReplyNotice } from './journey';
+import { agentJourney, answerCall, bookCall, callReminders, callReplyNotice } from './journey';
 import { checkUptime, targets as uptimeTargets } from './uptime';
 import { archiveOpenedNotice, isDigestTime, lateRequestsNotice } from './staff-notices';
 import { claimPlate, notifyAgent, notifyAgentSecurity } from './agent-notices';
@@ -1614,7 +1614,7 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       // The booking is used up: a new call needs a new time.
       this.env.DB.prepare(
         `UPDATE agents SET call_at = NULL, call_reply = NULL, call_reply_note = NULL,
-           call_replied_at = NULL WHERE user_id = ?`,
+           call_replied_at = NULL, call_reminded_at = NULL, call_nudged_at = NULL WHERE user_id = ?`,
       ).bind(agentId),
       kycStatement(
         this.env.DB,
@@ -2305,6 +2305,24 @@ export default {
                 items,
                 days,
               }),
+            at,
+          ),
+      ],
+      [
+        'callReminders',
+        () =>
+          callReminders(
+            env.DB,
+            (notice) =>
+              notifyAgent(
+                env.DB,
+                mailer(env),
+                env.SAHA_ORIGIN,
+                notice.agentId,
+                notice.kind === 'reminder'
+                  ? { kind: 'call_reminder', at: notice.at }
+                  : { kind: 'call_booked', at: notice.at, rebooked: false, reminder: true },
+              ),
             at,
           ),
       ],

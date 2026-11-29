@@ -699,7 +699,9 @@ export function emailCodeMail(locale: MailLocale, to: string, code: string, minu
 export type AgentNotice =
   | { kind: 'received'; days: number }
   /** Staff propose a time for the video call; the applicant confirms it or asks for another. */
-  | { kind: 'call_booked'; at: number; rebooked: boolean }
+  | { kind: 'call_booked'; at: number; rebooked: boolean; reminder?: boolean }
+  /** A few hours before a confirmed call. */
+  | { kind: 'call_reminder'; at: number }
   | { kind: 'approved' }
   | { kind: 'returned'; reason: string }
   | { kind: 'suspended'; reason: string }
@@ -749,25 +751,54 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
       const when = callTime(notice.at, locale);
       return {
         ...base,
-        subject: tr
-          ? `Emanet Saha görüntülü görüşmeniz: ${when}`
-          : `Your Emanet Saha video call: ${when}`,
+        subject: notice.reminder
+          ? tr
+            ? `Görüşme saatini yanıtlamanızı bekliyoruz: ${when}`
+            : `Please answer the proposed call time: ${when}`
+          : tr
+            ? `Emanet Saha görüntülü görüşmeniz: ${when}`
+            : `Your Emanet Saha video call: ${when}`,
         paragraphs: tr
           ? [
-              notice.rebooked
-                ? 'Görüntülü görüşmeniz için yeni bir saat önerdik:'
-                : 'Belgeleriniz doğrulandı. Görüntülü görüşmeniz için bir saat önerdik:',
+              notice.reminder
+                ? 'Önerdiğimiz görüşme saatini henüz yanıtlamadınız:'
+                : notice.rebooked
+                  ? 'Görüntülü görüşmeniz için yeni bir saat önerdik:'
+                  : 'Belgeleriniz doğrulandı. Görüntülü görüşmeniz için bir saat önerdik:',
               when,
               'Uygunsa Emanet Saha’da onaylayın; uymuyorsa size uyan zamanı yazarak başka bir saat isteyin. Görüşmede T.C. kimlik kartınızı ve bankanızın uygulamasını hazır bulundurun.',
             ]
           : [
-              notice.rebooked
-                ? 'We have proposed a new time for your video call:'
-                : 'Your documents are verified. We have proposed a time for your video call:',
+              notice.reminder
+                ? 'You haven’t answered the time we proposed yet:'
+                : notice.rebooked
+                  ? 'We have proposed a new time for your video call:'
+                  : 'Your documents are verified. We have proposed a time for your video call:',
               when,
               'If it suits you, confirm it in Emanet Saha; if not, ask for another time and say when suits you. Have your Turkish ID card and your bank’s app ready for the call.',
             ],
         action: { label: tr ? 'Saati yanıtla' : 'Answer the time', url: `${saha}/status` },
+      };
+    }
+    case 'call_reminder': {
+      const when = callTime(notice.at, locale);
+      return {
+        ...base,
+        subject: tr
+          ? `Hatırlatma: görüntülü görüşmeniz ${when}`
+          : `Reminder: your video call ${when}`,
+        paragraphs: tr
+          ? [
+              'Onayladığınız görüntülü görüşme yaklaşıyor:',
+              when,
+              'T.C. kimlik kartınızı ve bankanızın uygulamasını hazır bulundurun; sessiz, aydınlık bir yerde olun. Bu saat artık uymuyorsa Emanet Saha’dan başka bir saat isteyin.',
+            ]
+          : [
+              'The video call you confirmed is coming up:',
+              when,
+              'Have your Turkish ID card and your bank’s app ready, in a quiet, well-lit place. If the time no longer suits you, ask for another in Emanet Saha.',
+            ],
+        action: { label: tr ? 'Başvurumu gör' : 'See my application', url: `${saha}/status` },
       };
     }
     case 'approved':
@@ -1115,7 +1146,7 @@ export function archiveOpenedMail(
 /** To 2earl's staff, once a day: what agents or staff have left waiting too long. Counts only. */
 export function lateRequestsMail(
   to: string,
-  counts: { late: number; unanswered: number },
+  counts: { late: number; unanswered: number; stalled?: number; calls_unrecorded?: number },
   url: string,
 ): Mail {
   const rows: MailRow[] = [];
@@ -1127,13 +1158,23 @@ export function lateRequestsMail(
       label: `${String(counts.unanswered)} yanıt iki günden uzun süredir sizi bekliyor`,
     });
   }
+  if ((counts.stalled ?? 0) > 0) {
+    rows.push({
+      label: `${String(counts.stalled)} başvuru iki günden uzun süredir sizde bekliyor`,
+    });
+  }
+  if ((counts.calls_unrecorded ?? 0) > 0) {
+    rows.push({
+      label: `${String(counts.calls_unrecorded)} görüntülü görüşmenin saati geçti, sonucu kaydedilmedi`,
+    });
+  }
   return {
     to,
     locale: 'tr',
     product: 'Merkez',
-    subject: 'Emanet: bekleyen görevli istekleri',
+    subject: 'Emanet: sizi bekleyen görevli işleri',
     paragraphs: [
-      'Görevlilerden istenen bilgi ve belgelerde bekleyenler var. Görevlilerin sayfalarından yanıtlayın, tekrar isteyin ya da isteği geri çekin.',
+      'Görevli başvurularında ve isteklerde sizi bekleyenler var. Görevliler listesinde “Sıra kimde” sütunu sizde olanları gösterir.',
     ],
     rows,
     action: { label: 'Görevlileri aç', url },
