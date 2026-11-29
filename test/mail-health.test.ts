@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { destructionRegister } from '../src/destruction';
-import { mailFailures, mailer, purgeMailFailures } from '../src/mail';
+import { mailFailures, mailer, mailProblem, purgeMailFailures } from '../src/mail';
 import { db, unwrap } from './helpers';
 
 const mail = (to: string) => ({
@@ -31,6 +31,13 @@ describe('addresses mail can’t reach', () => {
     expect(await send(mail('ops@bank.example'))).toBe(false);
     const [row] = (await mailFailures(db())).filter((r) => r.address === 'ops@bank.example');
     expect(row).toMatchObject({ code: 'E_RECIPIENT_SUPPRESSED', failures: 2 });
+    // The person (or their company) is told: their own address only.
+    expect(await mailProblem(db(), [null, 'OPS@bank.example'])).toMatchObject({
+      address: 'ops@bank.example',
+      code: 'E_RECIPIENT_SUPPRESSED',
+    });
+    expect(await mailProblem(db(), ['someone@else.example'])).toBeNull();
+    expect(await mailProblem(db(), [null])).toBeNull();
 
     refuse = false;
     expect(await send(mail('ops@bank.example'))).toBe(true);

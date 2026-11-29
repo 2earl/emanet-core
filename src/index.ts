@@ -25,7 +25,7 @@ import { mailRoutes, setMailRoute } from './mail-routes';
 import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { auditStatement } from './audit';
-import { mailFailures, purgeMailFailures } from './mail';
+import { mailFailures, mailProblem, purgeMailFailures } from './mail';
 import { anchorSeals, checkAuditSeals, sealAuditDays } from './audit-seal';
 import { destructionRegister, recordReportedDestruction } from './destruction';
 import { processingInventory } from './inventory';
@@ -645,6 +645,23 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
     return ok(null);
   }
 
+  /**
+   * Whether Emanet's emails to the company's operations or billing address are being refused,
+   * so Kurumsal can say so to its people. The address is the company's own.
+   */
+  async mailProblem(orgId: string) {
+    const partner = await partnerByOrg(this.env.DB, orgId);
+    if (!partner) return fail('not_a_partner');
+    const row = await this.env.DB.prepare(
+      'SELECT contact_email, billing_email FROM partners WHERE id = ?',
+    )
+      .bind(partner.id)
+      .first<{ contact_email: string | null; billing_email: string | null }>();
+    return ok(
+      await mailProblem(this.env.DB, [row?.contact_email ?? null, row?.billing_email ?? null]),
+    );
+  }
+
   async reportError(event: string, detail: string) {
     await reportOps(this.env, 'kurumsal', event, detail);
   }
@@ -825,6 +842,14 @@ export class FieldApi extends WorkerEntrypoint<Env> {
       );
     }
     return result;
+  }
+
+  /** Whether Emanet's emails to the agent are being refused, so Saha can tell them. */
+  async mailProblem(agentId: string) {
+    const row = await this.env.DB.prepare('SELECT email FROM agents WHERE id = ?')
+      .bind(agentId)
+      .first<{ email: string | null }>();
+    return ok(await mailProblem(this.env.DB, [row?.email ?? null]));
   }
 
   async reportError(event: string, detail: string) {

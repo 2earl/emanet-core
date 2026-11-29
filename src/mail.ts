@@ -166,6 +166,23 @@ export async function mailFailures(
   return results;
 }
 
+/** Whether mail to these addresses is being refused: the first that is, or null. */
+export async function mailProblem(
+  db: D1Database,
+  addresses: (string | null)[],
+): Promise<{ address: string; code: string; since: number } | null> {
+  const wanted = addresses.filter((a): a is string => !!a).map((a) => a.trim().toLowerCase());
+  if (wanted.length === 0) return null;
+  const row = await db
+    .prepare(
+      `SELECT address, code, first_at AS since FROM mail_failures
+       WHERE address IN (${wanted.map(() => '?').join(', ')}) ORDER BY last_at DESC LIMIT 1`,
+    )
+    .bind(...wanted)
+    .first<{ address: string; code: string; since: number }>();
+  return row ?? null;
+}
+
 /** Cron: failures nobody saw again for 90 days are forgotten, and the deletion recorded. */
 export async function purgeMailFailures(db: D1Database, at: number): Promise<number> {
   const result = await db
