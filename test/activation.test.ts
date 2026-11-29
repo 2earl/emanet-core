@@ -34,7 +34,7 @@ describe('what stands between an applicant and activation', () => {
       ),
     );
     const before = unwrap(await control.activationChecklist(id));
-    expect(item(before, 'video_call')).toEqual({ key: 'video_call', ok: false, blocking: false });
+    expect(item(before, 'video_call')).toEqual({ key: 'video_call', ok: false, blocking: true });
     expect(item(before, 'iban')?.blocking).toBe(false);
     expect(item(before, 'requests')?.ok).toBe(true);
 

@@ -6,8 +6,10 @@
  */
 import { auditStatement, outboxStatement } from './audit';
 import { custodyReview, reviewStatement } from './cases';
+import { JOURNEY_COLUMNS, withJourney, type JourneyRow } from './journey';
 import { normalizePlate, normalizeVin } from './normalize';
 import { fail, newId, ok, type Result } from './result';
+import { readSettings } from './settings';
 
 export interface PartnerRow {
   id: string;
@@ -80,9 +82,10 @@ export async function partnerDetail(
 }
 
 export async function listAgents(db: D1Database, status: string | null): Promise<unknown[]> {
+  const settings = await readSettings(db);
   const { results } = await db
     .prepare(
-      `SELECT a.user_id, a.status, a.legal_name, a.city, a.phone, a.iban, a.tax_profile, a.vkn,
+      `SELECT ${JOURNEY_COLUMNS}, a.call_at, a.user_id, a.status, a.legal_name, a.city, a.phone, a.iban, a.tax_profile, a.vkn,
          a.strikes, a.created_at, a.submitted_at, a.terms_version, a.birth_year, a.review_note, a.address,
          CASE WHEN a.email_verified_at IS NOT NULL THEN a.email END AS email,
          a.tckn_hash IS NOT NULL AS id_given,
@@ -94,8 +97,8 @@ export async function listAgents(db: D1Database, status: string | null): Promise
        FROM agents a WHERE (? IS NULL OR a.status = ?) ORDER BY a.created_at DESC LIMIT 500`,
     )
     .bind(status, status)
-    .all();
-  return results;
+    .all<JourneyRow>();
+  return results.map((row) => withJourney(row, settings.require_documents === 1));
 }
 
 export async function listPayouts(db: D1Database, status: string | null): Promise<unknown[]> {

@@ -214,7 +214,7 @@ export async function documentsOf(db: D1Database, agentId: string): Promise<Agen
     .prepare(
       `SELECT d.id, d.kind, d.barcode, d.uploaded_at, d.status, d.outcome, d.decided_at, d.note, d.request_id,
          CASE WHEN EXISTS (SELECT 1 FROM erased_files x WHERE x.file_ref = d.file_ref) THEN NULL ELSE d.file_ref END AS file_ref
-       FROM agent_documents d WHERE d.agent_id = ? ORDER BY d.uploaded_at DESC`,
+       FROM agent_documents d WHERE d.agent_id = ? ORDER BY d.uploaded_at DESC, d.rowid DESC`,
     )
     .bind(agentId)
     .all<AgentDocument>();

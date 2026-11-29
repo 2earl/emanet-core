@@ -79,8 +79,11 @@ export async function activationChecklist(
     },
     {
       key: 'video_call',
-      ok: checks.some((check) => check.kind === 'video_call' && check.result === 'passed'),
-      blocking: false,
+      // The latest call counts: a failed one after a passed one is a failed call.
+      ok:
+        checks.find((check) => check.kind === 'video_call')?.result === 'passed' ||
+        settings.dev_mode === 1,
+      blocking: true,
     },
     { key: 'iban', ok: agent.iban_verified_at !== null, blocking: false },
   ];

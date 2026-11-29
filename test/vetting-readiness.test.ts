@@ -122,6 +122,7 @@ describe('the e-Devlet documents', () => {
     });
     unwrap(await control.decideDocument('staff-1', a.id, { outcome: 'clear' }));
     unwrap(await control.decideDocument('staff-1', b.id, { outcome: 'clear' }));
+    unwrap(await control.recordVideoCall('staff-1', id, true));
     // Still not: nobody has signed off the agent agreement, privacy and accounting.
     expect(await control.setAgentStatus('staff-1', id, 'active', 'ok')).toMatchObject({
       error: 'not_ready',

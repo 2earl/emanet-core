@@ -256,6 +256,7 @@ import {
   type SettingKey,
 } from './settings';
 import { activationChecklist, approvalChecklist } from './activation';
+import { agentJourney, answerCall, bookCall, callReplyNotice } from './journey';
 import { checkUptime, targets as uptimeTargets } from './uptime';
 import { archiveOpenedNotice, isDigestTime, lateRequestsNotice } from './staff-notices';
 import { claimPlate, notifyAgent, notifyAgentSecurity } from './agent-notices';
@@ -846,7 +847,7 @@ export class FieldApi extends WorkerEntrypoint<Env> {
 
   /** Whether Emanet's emails to the agent are being refused, so Saha can tell them. */
   async mailProblem(agentId: string) {
-    const row = await this.env.DB.prepare('SELECT email FROM agents WHERE id = ?')
+    const row = await this.env.DB.prepare('SELECT email FROM agents WHERE user_id = ?')
       .bind(agentId)
       .first<{ email: string | null }>();
     return ok(await mailProblem(this.env.DB, [row?.email ?? null]));
@@ -868,6 +869,27 @@ export class FieldApi extends WorkerEntrypoint<Env> {
 
   async documents(agentId: string) {
     return ok(await documentsOf(this.env.DB, agentId));
+  }
+
+  /** Where the application stands, step by step, and whose move it is (src/journey.ts). */
+  async journey(agentId: string) {
+    const journey = await agentJourney(this.env.DB, agentId);
+    return journey ? ok(journey) : fail('not_found');
+  }
+
+  /** The applicant confirms the proposed call time or asks for another; staff hear at once. */
+  async answerCall(agentId: string, reply: string, note?: string) {
+    const result = await answerCall(this.env.DB, agentId, reply, note, now());
+    if (result.ok) {
+      await callReplyNotice(
+        this.send,
+        this.env.STAFF_EMAIL,
+        this.env.MERKEZ_ORIGIN,
+        agentId,
+        result.value.reply,
+      );
+    }
+    return result;
   }
 
   /** A document already stored by Emanet Saha: one of the two every applicant gives, or one staff asked for. */
@@ -1327,6 +1349,16 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       }
       const pending = await pendingRequests(this.env.DB, agentId);
       if (pending.open + pending.answered > 0) return fail('requests_pending');
+      // The identity is seen on a call before anyone is let in (development mode excepted).
+      if (settings.dev_mode !== 1) {
+        const call = await this.env.DB.prepare(
+          `SELECT result FROM kyc_checks WHERE agent_id = ? AND kind = 'video_call'
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+          .bind(agentId)
+          .first<{ result: string }>();
+        if (call?.result !== 'passed') return fail('call_not_passed');
+      }
       if (settings.require_signoffs === 1) {
         const ready = await readiness(this.env.DB, Boolean(this.env.PII_KEY));
         if (!ready.agents_ready) return fail('not_ready', 'agents');
@@ -1563,13 +1595,27 @@ export class ControlApi extends WorkerEntrypoint<Env> {
   }
 
   /** Staff saw the person and their ID card on a video call. */
-  async recordVideoCall(staffId: string, agentId: string, passed: boolean, activate = false) {
+  async recordVideoCall(
+    staffId: string,
+    agentId: string,
+    passed: boolean,
+    activate = false,
+    /** Staff also saw, in the bank's app on the call, that the IBAN is in this name. */
+    ibanSeen = false,
+  ) {
     const at = now();
-    const agent = await this.env.DB.prepare('SELECT status FROM agents WHERE user_id = ?')
+    const agent = await this.env.DB.prepare(
+      'SELECT status, iban, iban_verified_at FROM agents WHERE user_id = ?',
+    )
       .bind(agentId)
-      .first<{ status: AgentStatus }>();
+      .first<{ status: AgentStatus; iban: string | null; iban_verified_at: number | null }>();
     if (!agent) return fail('not_found');
     await this.env.DB.batch([
+      // The booking is used up: a new call needs a new time.
+      this.env.DB.prepare(
+        `UPDATE agents SET call_at = NULL, call_reply = NULL, call_reply_note = NULL,
+           call_replied_at = NULL WHERE user_id = ?`,
+      ).bind(agentId),
       kycStatement(
         this.env.DB,
         agentId,
@@ -1583,6 +1629,10 @@ export class ControlApi extends WorkerEntrypoint<Env> {
         passed,
       }),
     ]);
+    if (passed && ibanSeen && agent.iban && agent.iban_verified_at === null) {
+      const verified = await verifyAgentIban(this.env.DB, staffId, agentId, agent.iban, at);
+      if (!verified.ok) return verified;
+    }
     // Recording a call changes no status by itself. With `activate`, a passed call on an
     // application also tries the normal activation, so every rule there still applies.
     if (passed && activate && agent.status === 'kyc_pending') {
@@ -1595,6 +1645,26 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       return ok({ activated: result.ok, blocked: result.ok ? null : result.error });
     }
     return ok({ activated: false, blocked: null as string | null });
+  }
+
+  /** Where an application stands, step by step, for the agent's page in Emanet Merkez. */
+  async agentJourney(agentId: string) {
+    const journey = await agentJourney(this.env.DB, agentId);
+    return journey ? ok(journey) : fail('not_found');
+  }
+
+  /** Staff propose the video call's time; the applicant is mailed and answers in Emanet Saha. */
+  async bookCall(staffId: string, agentId: string, callAt: number) {
+    const before = await agentJourney(this.env.DB, agentId);
+    const result = await bookCall(this.env.DB, staffId, agentId, callAt, now());
+    if (result.ok) {
+      await notifyAgent(this.env.DB, this.send, this.env.SAHA_ORIGIN, agentId, {
+        kind: 'call_booked',
+        at: result.value.at,
+        rebooked: before?.phase === 'rebook_call' || before?.call.at != null,
+      });
+    }
+    return result;
   }
 
   /** What stands between an applicant and activation, for the agent's page in Emanet Merkez. */
@@ -1694,6 +1764,29 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     input: { outcome: string; note?: string },
   ) {
     const result = await decideDocument(this.env.DB, staffId, documentId, input, now());
+    // One of the two every applicant gives, refused as not usable: it becomes a request, so the
+    // application goes back to the applicant with what to upload, and the agent is told.
+    if (
+      result.ok &&
+      result.value.request_id === null &&
+      (result.value.outcome === 'mismatch' || result.value.outcome === 'invalid')
+    ) {
+      const agent = await this.env.DB.prepare('SELECT status FROM agents WHERE user_id = ?')
+        .bind(result.value.agent_id)
+        .first<{ status: AgentStatus }>();
+      if (agent?.status === 'applied' || agent?.status === 'kyc_pending') {
+        const name =
+          result.value.kind === 'criminal_record' ? 'Adli sicil kaydı' : 'Nüfus kayıt örneği';
+        const why = typeof input.note === 'string' ? input.note.trim().slice(0, 200) : '';
+        await this.askAgent(staffId, result.value.agent_id, [
+          {
+            kind: 'document',
+            subject: result.value.kind,
+            note: `${name} kabul edilmedi, yenisini yükleyin: ${why}`.slice(0, 300),
+          },
+        ]);
+      }
+    }
     // A requested document that can't be used is asked for again: the agent is told.
     if (result.ok && result.value.asked_again && result.value.request_id) {
       const request = await this.env.DB.prepare('SELECT note FROM agent_requests WHERE id = ?')
