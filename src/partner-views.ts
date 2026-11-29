@@ -152,6 +152,10 @@ export interface PartnerInvoice {
   issued_at: number;
   net_kurus: number;
   kdv_kurus: number;
+  /** KDV tevkifatı in tenths (5 = 5/10), and the VAT the partner pays to the tax office itself. */
+  kdv_withholding_tenths: number;
+  kdv_withheld_kurus: number;
+  /** What the partner pays us. */
   total_kurus: number;
   paid_kurus: number;
   status: 'issued' | 'paid' | 'cancelled';
@@ -164,7 +168,8 @@ export async function invoices(
 ): Promise<Result<PartnerInvoice[]>> {
   const { results } = await db
     .prepare(
-      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.total_kurus, i.paid_kurus,
+      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.kdv_withholding_tenths,
+         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus,
          i.status, (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
        FROM invoices i WHERE i.partner_id = ? ORDER BY i.issued_at DESC LIMIT 500`,
     )
@@ -189,7 +194,8 @@ export async function invoice(
 ): Promise<Result<PartnerInvoice & { lines: InvoiceLine[] }>> {
   const head = await db
     .prepare(
-      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.total_kurus, i.paid_kurus,
+      `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.kdv_withholding_tenths,
+         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus,
          i.status, (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
        FROM invoices i WHERE i.id = ? AND i.partner_id = ?`,
     )
@@ -228,6 +234,8 @@ export interface Report {
   delivered_total: number;
   /** Delivered ÷ (delivered + withdrawn + expired), over the whole period; null if none closed. */
   recovery_rate: number | null;
+  /** Open cases that don't expire. */
+  standing_open: number;
   by_city: { city: string; open: number; delivered: number }[];
 }
 
@@ -259,7 +267,8 @@ export async function report(
       .bind(partner.id, since),
     db
       .prepare(
-        `SELECT count(*) AS n FROM cases WHERE partner_id = ? AND status IN ('active', 'pending_identity')`,
+        `SELECT count(*) AS n, COALESCE(sum(standing), 0) AS standing FROM cases
+         WHERE partner_id = ? AND status IN ('active', 'pending_identity')`,
       )
       .bind(partner.id),
     db
@@ -314,6 +323,7 @@ export async function report(
   return ok({
     months: [...months.values()].sort((a, b) => b.month.localeCompare(a.month)),
     open: ((open?.results ?? [])[0] as { n: number } | undefined)?.n ?? 0,
+    standing_open: ((open?.results ?? [])[0] as { standing: number } | undefined)?.standing ?? 0,
     delivered_total: delivered,
     recovery_rate: closedTotal ? Math.round((delivered / closedTotal) * 1000) / 1000 : null,
     by_city: (cities?.results ?? []) as Report['by_city'],

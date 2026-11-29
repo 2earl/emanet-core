@@ -22,6 +22,8 @@ export interface PartnerRow {
   e_invoice: number;
   status: string;
   reconfirm_days: number;
+  /** KDV tevkifatı the partner applies to our invoices, in tenths (5 = 5/10). */
+  kdv_withholding_tenths: number;
   created_at: number;
   active_cases: number;
   delivered_cases: number;
@@ -34,7 +36,8 @@ export async function listPartners(db: D1Database): Promise<PartnerRow[]> {
   const { results } = await db
     .prepare(
       `SELECT p.id, p.org_id, p.kind, p.legal_name, p.vkn, p.tax_office, p.kep_address, p.e_invoice,
-         p.status, p.reconfirm_days, p.created_at, p.contact_email, p.billing_email, p.mail_notices,
+         p.status, p.reconfirm_days, p.kdv_withholding_tenths, p.created_at, p.contact_email,
+         p.billing_email, p.mail_notices,
          (SELECT count(*) FROM cases c WHERE c.partner_id = p.id AND c.status IN ('active', 'pending_identity')) AS active_cases,
          (SELECT count(*) FROM cases c WHERE c.partner_id = p.id AND c.status = 'delivered') AS delivered_cases
        FROM partners p ORDER BY p.legal_name`,
@@ -85,7 +88,7 @@ export async function listAgents(db: D1Database, status: string | null): Promise
   const settings = await readSettings(db);
   const { results } = await db
     .prepare(
-      `SELECT ${JOURNEY_COLUMNS}, a.call_at, a.user_id, a.status, a.legal_name, a.city, a.phone, a.iban, a.tax_profile, a.vkn,
+      `SELECT ${JOURNEY_COLUMNS}, a.call_at, a.user_id, a.status, a.legal_name, a.city, a.phone, a.iban, a.tax_profile, a.tax_regime, a.vkn,
          a.strikes, a.created_at, a.submitted_at, a.terms_version, a.birth_year, a.review_note, a.address,
          CASE WHEN a.email_verified_at IS NOT NULL THEN a.email END AS email,
          a.tckn_hash IS NOT NULL AS id_given,
@@ -105,7 +108,8 @@ export async function listPayouts(db: D1Database, status: string | null): Promis
   const { results } = await db
     .prepare(
       `SELECT p.id, p.agent_id, a.legal_name, p.case_id, p.gross_kurus, p.withholding_kurus,
-         p.net_kurus, p.status, p.ordered_by, p.approved_by, p.confirmed_by, p.bank_ref, p.iban,
+         p.kdv_kurus, p.withholding_bp, p.withholding_basis, p.tax_class, p.document_kind,
+         p.document_no, p.document_at, p.document_by, p.net_kurus, p.status, p.ordered_by, p.approved_by, p.confirmed_by, p.bank_ref, p.iban,
          (p.iban IS NOT NULL AND (p.iban IS NOT a.iban OR a.iban_verified_at IS NULL)) AS iban_changed,
          p.created_at, p.updated_at, p.vehicle_id,
          (SELECT plate FROM vehicle_plates vp WHERE vp.vehicle_id = p.vehicle_id
@@ -132,7 +136,7 @@ export async function listInvoices(db: D1Database, partnerId: string | null): Pr
   const { results } = await db
     .prepare(
       `SELECT i.id, i.partner_id, p.legal_name, i.number, i.issued_at, i.net_kurus, i.kdv_kurus,
-         i.total_kurus, i.paid_kurus, i.status,
+         i.kdv_withholding_tenths, i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus, i.status,
          (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
        FROM invoices i JOIN partners p ON p.id = i.partner_id
        WHERE (? IS NULL OR i.partner_id = ?) ORDER BY i.issued_at DESC LIMIT 500`,
@@ -741,10 +745,16 @@ export async function updatePartner(
     kepAddress: string | null;
     eInvoice: boolean;
     reconfirmDays: number;
+    /** Left out, unchanged. */
+    kdvWithholdingTenths?: number;
   },
   at: number,
 ): Promise<Result<null>> {
   if (!input.legalName.trim()) return fail('missing_legal_name');
+  const tenths = input.kdvWithholdingTenths;
+  if (tenths !== undefined && !(Number.isInteger(tenths) && tenths >= 0 && tenths <= 10)) {
+    return fail('invalid_kdv_withholding');
+  }
   if (input.vkn !== null && !/^\d{10,11}$/.test(input.vkn)) return fail('invalid_vkn');
   // One partner per tax number, as at approval.
   if (input.vkn !== null) {
@@ -765,7 +775,8 @@ export async function updatePartner(
     db
       .prepare(
         `UPDATE partners SET legal_name = ?, vkn = ?, tax_office = ?, kep_address = ?, e_invoice = ?,
-           reconfirm_days = ?, updated_at = ? WHERE id = ?`,
+           reconfirm_days = ?, kdv_withholding_tenths = coalesce(?, kdv_withholding_tenths),
+           updated_at = ? WHERE id = ?`,
       )
       .bind(
         input.legalName.trim(),
@@ -774,10 +785,13 @@ export async function updatePartner(
         input.kepAddress,
         input.eInvoice ? 1 : 0,
         input.reconfirmDays,
+        tenths ?? null,
         at,
         partnerId,
       ),
-    auditStatement(db, at, `staff:${staffId}`, 'partner.updated', `partner:${partnerId}`),
+    auditStatement(db, at, `staff:${staffId}`, 'partner.updated', `partner:${partnerId}`, {
+      ...(tenths === undefined ? {} : { kdv_withholding_tenths: tenths }),
+    }),
   ]);
   return result[0]?.meta.changes === 1 ? ok(null) : fail('not_found');
 }

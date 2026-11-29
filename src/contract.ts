@@ -9,7 +9,7 @@
  * and a SHA-256 of exactly what was shown.
  */
 
-export const CONTRACT_VERSION = '2026-11-28-draft';
+export const CONTRACT_VERSION = '2026-11-29-draft';
 
 /** 2earl's Turkish company, as the agreement and invoices name it. */
 export interface Provider {
@@ -99,6 +99,7 @@ export const ARTICLES: Section[] = [
       'Müşteri, Platforma yalnızca hakkında geçerli bir yakalama şerhi bulunan araçları kaydedeceğini; plaka, şasi numarası, icra dairesi ve dosya numarası dahil tüm bilgilerin doğru ve güncel olduğunu kabul ve taahhüt eder.',
       'Yakalama şerhinin kaldırılması, borcun ödenmesi, takibin durması veya Dosyanın başka bir nedenle geçerliliğini yitirmesi halinde Müşteri, ilgili Dosyayı en geç 24 (yirmi dört) saat içinde Platformdan geri çeker. Bu yükümlülüğün ihlalinden doğan her türlü zarardan Müşteri sorumludur.',
       'Müşteri, Dosyaları Ek-1’de belirtilen sürelerde yeniden teyit eder; teyit edilmeyen Dosyalar Platform tarafından otomatik olarak aramaya kapatılır.',
+      'Müşteri, bir Dosyayı “süresi dolmaz” olarak işaretleyebilir. Böyle bir Dosya yeniden teyit gerektirmez ve Müşteri geri çekene ya da Teslim gerçekleşene kadar açık kalır. Bu Dosyalar için yukarıdaki 24 (yirmi dört) saatlik geri çekme yükümlülüğü aynen geçerlidir; Müşteri, süresi dolmaz Dosyalarının geçerliliğini kendi kayıtlarından düzenli olarak denetler ve bu Dosyalar nedeniyle doğan her türlü zarardan sorumludur.',
       'Müşteri, Platformu kullanan çalışanlarını ve yetkilerini yönetmekten, kullanıcı hesaplarının ve API anahtarlarının gizliliğinden ve bunlarla yapılan işlemlerden sorumludur. Yetkisiz kullanım şüphesini derhal Hizmet Sağlayıcıya bildirir.',
       'Müşteri, Platforma yalnızca Dosyanın amacı için gerekli Kişisel Verileri girer; borçlunun borç tutarı, sağlık bilgisi veya özel nitelikli kişisel verileri Platforma girilmez.',
     ],

@@ -211,6 +211,12 @@ export interface CaseInput {
   places?: PlaceInput[];
   attributes?: Record<string, unknown>;
   vehicle_attributes?: Record<string, unknown>;
+  /**
+   * A standing case doesn't expire: it stays open until the partner withdraws it (it must, within
+   * 24 hours of the debt being settled) or the vehicle reaches custody. Left out on an update, the
+   * case keeps what it had.
+   */
+  standing?: boolean;
 }
 
 /** What the partner said about the vehicle, kept on its case. */
@@ -237,8 +243,10 @@ export interface CaseView {
   places: (PlaceInput & { id: string })[];
   attributes: Record<string, unknown>;
   fee_kurus: number;
+  /** True for a case that doesn't expire; then `expires_at` is null. */
+  standing: boolean;
   last_confirmed_at: number;
-  expires_at: number;
+  expires_at: number | null;
   delivered_at: number | null;
   created_at: number;
   updated_at: number;
@@ -257,6 +265,7 @@ interface CaseRow {
   attributes: string;
   status: CaseStatus;
   fee_kurus: number;
+  standing: number;
   last_confirmed_at: number;
   expires_at: number;
   delivered_at: number | null;
@@ -287,6 +296,9 @@ function checkCaseInput(
   if (typeof raw !== 'object' || raw === null) return fail('invalid_case');
   if (!text(input.external_ref, 100)) return fail('invalid_external_ref');
   if (typeof raw.plate !== 'string') return fail('invalid_plate');
+  if (raw.standing !== undefined && typeof raw.standing !== 'boolean') {
+    return fail('invalid_standing');
+  }
   const plate = normalizePlate(input.plate);
   if (!plate) return fail('invalid_plate');
   let vin: string | null = null;
@@ -390,8 +402,9 @@ async function toView(db: D1Database, row: CaseRow): Promise<CaseView> {
       ),
     ),
     fee_kurus: row.fee_kurus,
+    standing: row.standing === 1,
     last_confirmed_at: row.last_confirmed_at,
-    expires_at: row.expires_at,
+    expires_at: row.standing === 1 ? null : row.expires_at,
     delivered_at: row.delivered_at,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -424,6 +437,8 @@ export async function listCases(
     newest?: boolean;
     /** Only open cases (active or waiting) whose confirmation runs out by this time. */
     expiringBefore?: number;
+    /** Only open cases marked as standing. */
+    standing?: boolean;
   },
 ): Promise<Result<{ cases: CaseView[]; next_cursor: string | null }>> {
   const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
@@ -440,8 +455,11 @@ export async function listCases(
   const where = ['partner_id = ?', '(? IS NULL OR status = ?)'];
   const binds: unknown[] = [partnerId, query.status ?? null, query.status ?? null];
   if (typeof query.expiringBefore === 'number') {
-    where.push(`status IN ('active', 'pending_identity') AND expires_at <= ?`);
+    where.push(`status IN ('active', 'pending_identity') AND standing = 0 AND expires_at <= ?`);
     binds.push(query.expiringBefore);
+  }
+  if (query.standing === true) {
+    where.push(`status IN ('active', 'pending_identity') AND standing = 1`);
   }
   const search = query.search?.trim() ?? '';
   if (search) {
@@ -710,6 +728,8 @@ export async function upsertCase(
     attributes: await sealAttributes(vehicleFields, vehicleAttributes.value),
   };
   const expiresAt = at + partner.reconfirmDays * DAY;
+  const standing =
+    input.standing === undefined ? (existing?.standing ?? 0) : input.standing ? 1 : 0;
   const statements: D1PreparedStatement[] = [];
   let caseId: string;
   let status: CaseStatus;
@@ -750,8 +770,8 @@ export async function upsertCase(
       db
         .prepare(
           `UPDATE cases SET vehicle_id = ?, icra_office = ?, icra_file_no = ?, serh_date = ?,
-             legal_basis = ?, vehicle_snapshot = ?, attributes = ?, status = ?, last_confirmed_at = ?,
-             expires_at = ?, closed_reason = NULL, updated_at = ?
+             legal_basis = ?, vehicle_snapshot = ?, attributes = ?, status = ?, standing = ?,
+             last_confirmed_at = ?, expires_at = ?, closed_reason = NULL, updated_at = ?
            WHERE id = ?`,
         )
         .bind(
@@ -763,6 +783,7 @@ export async function upsertCase(
           JSON.stringify(snapshot),
           JSON.stringify(sealedAttributes),
           status,
+          standing,
           at,
           expiresAt,
           at,
@@ -780,9 +801,9 @@ export async function upsertCase(
       db
         .prepare(
           `INSERT INTO cases (id, partner_id, vehicle_id, external_ref, icra_office, icra_file_no,
-             serh_date, legal_basis, vehicle_snapshot, attributes, status, fee_kurus,
+             serh_date, legal_basis, vehicle_snapshot, attributes, status, fee_kurus, standing,
              last_confirmed_at, expires_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           caseId,
@@ -797,6 +818,7 @@ export async function upsertCase(
           JSON.stringify(sealedAttributes),
           status,
           feeFor(list, snapshot),
+          standing,
           at,
           expiresAt,
           at,
@@ -816,6 +838,7 @@ export async function upsertCase(
   statements.push(
     auditStatement(db, at, actor, existing ? 'case.updated' : 'case.created', `case:${caseId}`, {
       status,
+      ...(standing === (existing?.standing ?? 0) ? {} : { standing: standing === 1 }),
     }),
   );
   try {
@@ -905,6 +928,49 @@ export async function confirmCases(
   return ok({ confirmed });
 }
 
+/**
+ * The partner marks an open case as standing (it no longer expires) or ends that (it expires one
+ * confirmation period from now, as if just confirmed). Turning it off counts as a confirmation:
+ * the partner is looking at the case and says it is still enforceable.
+ */
+export async function setCaseStanding(
+  db: D1Database,
+  partner: Partner,
+  caseId: string,
+  standing: boolean,
+  actor: string,
+  at: number,
+): Promise<Result<CaseView>> {
+  if (typeof (standing as unknown) !== 'boolean') return fail('invalid_standing');
+  const expiresAt = at + partner.reconfirmDays * DAY;
+  const result = await db.batch([
+    db
+      .prepare(
+        `UPDATE cases SET standing = ?, last_confirmed_at = ?, expires_at = ?, updated_at = ?
+         WHERE id = ? AND partner_id = ? AND status IN ('active', 'pending_identity') AND standing != ?`,
+      )
+      .bind(standing ? 1 : 0, at, expiresAt, at, caseId, partner.id, standing ? 1 : 0),
+    auditStatementIf(
+      db,
+      at,
+      actor,
+      'case.standing',
+      `case:${caseId}`,
+      { standing },
+      `EXISTS (SELECT 1 FROM cases WHERE id = ? AND partner_id = ? AND standing = ? AND updated_at = ?)`,
+      caseId,
+      partner.id,
+      standing ? 1 : 0,
+      at,
+    ),
+  ]);
+  const current = await getCase(db, partner.id, caseId);
+  if (!current.ok) return current;
+  const open = current.value.status === 'active' || current.value.status === 'pending_identity';
+  if (result[0]?.meta.changes !== 1 && !open) return fail('case_closed');
+  return current;
+}
+
 /** The partner takes a case back: the debt was paid, the order lifted, or it was a mistake. */
 export async function withdrawCase(
   db: D1Database,
@@ -953,7 +1019,7 @@ export async function expireCases(db: D1Database, at: number): Promise<number> {
   const { results } = await db
     .prepare(
       `SELECT id, partner_id, external_ref FROM cases
-       WHERE status IN ('active', 'pending_identity') AND expires_at <= ?
+       WHERE status IN ('active', 'pending_identity') AND standing = 0 AND expires_at <= ?
          AND NOT (${IN_DELIVERY_REVIEW}) LIMIT 500`,
     )
     .bind(at)

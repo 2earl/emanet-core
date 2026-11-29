@@ -74,7 +74,15 @@ describe('joining', () => {
     expect(await updateProfile(db(), agent, profile({ taxProfile: 'company' }), T0)).toMatchObject({
       error: 'invalid_vkn',
     });
-    unwrap(await updateProfile(db(), agent, profile(), T0));
+    expect(
+      await updateProfile(db(), agent, profile({ taxRegime: 'professional' }), T0),
+    ).toMatchObject({ error: 'invalid_tax_regime' });
+    unwrap(await updateProfile(db(), agent, profile({ taxRegime: 'esnaf_exempt' }), T0));
+    expect(unwrap(await agentProfile(db(), agent))).toMatchObject({
+      tax_regime: 'esnaf_exempt',
+      tax_class: 'esnaf_exempt',
+    });
+    unwrap(await updateProfile(db(), agent, profile({ taxRegime: 'non_taxpayer' }), T0));
     expect(unwrap(await agentProfile(db(), agent))).toMatchObject({
       status: 'applied',
       legal_name: 'Ayşe Yılmaz',
@@ -84,6 +92,8 @@ describe('joining', () => {
       id_given: true,
       email: null,
       tax_profile: 'individual',
+      tax_regime: 'non_taxpayer',
+      tax_class: 'non_taxpayer',
       vkn: null,
     });
     expect(await submitApplication(db(), agent, '2020-01-01', T0)).toMatchObject({

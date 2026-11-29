@@ -25,6 +25,8 @@ import { mailRoutes, setMailRoute } from './mail-routes';
 import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { auditStatement } from './audit';
+import { open } from './pii';
+import { reviewPack } from './review-pack';
 import { mailFailures, mailProblem, purgeMailFailures } from './mail';
 import { anchorSeals, checkAuditSeals, sealAuditDays } from './audit-seal';
 import { destructionRegister, recordReportedDestruction } from './destruction';
@@ -109,6 +111,7 @@ import {
   partnerByOrg,
   setPartnerStatus,
   setPriceList,
+  setCaseStanding,
   upsertCase,
   withdrawCase,
   type CaseInput,
@@ -144,6 +147,8 @@ import {
   setInvoiceNumber,
   markPayoutSent,
   orderPayout,
+  payoutDocument,
+  recordPayoutDocument,
   recordReceipt,
   setPayoutRule,
   trialBalance,
@@ -588,6 +593,7 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
       search?: string;
       newest?: boolean;
       expiringBefore?: number;
+      standing?: boolean;
     },
   ) {
     const partner = await partnerByOrg(this.env.DB, orgId);
@@ -609,6 +615,20 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
       this.env.DB,
       partner.value,
       caseIds,
+      `partner:${partner.value.id}/${actor}`,
+      now(),
+    );
+  }
+
+  /** Marks an open case as standing (no expiry) or ends that. */
+  async setCaseStanding(orgId: string, actor: string, caseId: string, standing: boolean) {
+    const partner = await activePartner(this.env.DB, orgId);
+    if (!partner.ok) return partner;
+    return setCaseStanding(
+      this.env.DB,
+      partner.value,
+      caseId,
+      standing,
       `partner:${partner.value.id}/${actor}`,
       now(),
     );
@@ -989,6 +1009,33 @@ export class FieldApi extends WorkerEntrypoint<Env> {
 
   async earnings(agentId: string) {
     return earnings(this.env.DB, agentId);
+  }
+
+  /**
+   * One of the agent's payments with what their document needs, and Emanet's details to bill.
+   * The agent's own ID number isn't part of it: they know it.
+   */
+  async payoutDocument(agentId: string, payoutId: string) {
+    const doc = await payoutDocument(this.env.DB, payoutId);
+    if (!doc.ok || doc.value.agent.id !== agentId) return fail('not_found');
+    const { tckn_enc: sealed, ...rest } = doc.value;
+    // Whether the ID number a gider pusulası needs is on record (the number stays sealed).
+    return ok({ ...rest, id_on_record: sealed !== null, bill_to: await provider(this.env.DB) });
+  }
+
+  /** The number and date of the agent's own e-Fatura or e-SMM for a payment. */
+  async recordPayoutDocument(
+    agentId: string,
+    payoutId: string,
+    input: { number: string; date: string },
+  ) {
+    return recordPayoutDocument(
+      this.env.DB,
+      { kind: 'agent', id: agentId },
+      payoutId,
+      input,
+      now(),
+    );
   }
 
   // ---- Support desk (docs/DESIGN.md §20) ----
@@ -1573,6 +1620,44 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return orderPayout(this.env.DB, staffId, payoutId, now());
   }
 
+  /** The agent's e-Fatura or e-SMM for a payment, entered by staff. */
+  async recordPayoutDocument(
+    staffId: string,
+    payoutId: string,
+    input: { number: string; date: string },
+  ) {
+    return recordPayoutDocument(
+      this.env.DB,
+      { kind: 'staff', id: staffId },
+      payoutId,
+      input,
+      now(),
+    );
+  }
+
+  /**
+   * A payment's tax document for staff: the gider pusulası to print (with the agent's ID number,
+   * opened for it and recorded), or the agent's own document.
+   */
+  async payoutDocument(staffId: string, payoutId: string) {
+    const doc = await payoutDocument(this.env.DB, payoutId);
+    if (!doc.ok) return doc;
+    const { tckn_enc: sealed, ...rest } = doc.value;
+    let tckn: string | null = null;
+    if (sealed && rest.document_kind === 'gider_pusulasi') {
+      const opened = await open(sealed, `agent:${rest.agent.id}:tckn`);
+      tckn = typeof opened === 'string' ? opened : null;
+      await auditStatement(
+        this.env.DB,
+        now(),
+        `staff:${staffId}`,
+        'payout.document_read',
+        `payout:${payoutId}`,
+      ).run();
+    }
+    return ok({ ...rest, agent: { ...rest.agent, tckn }, issuer: await provider(this.env.DB) });
+  }
+
   async markPayoutSent(staffId: string, payoutId: string, bankRef: string) {
     const result = await markPayoutSent(this.env.DB, staffId, payoutId, bankRef, now());
     if (result.ok) {
@@ -2077,6 +2162,12 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return ok(await readiness(this.env.DB, Boolean(this.env.PII_KEY)));
   }
 
+  /** The lawyer's or the accountant's review pack, to print and have signed. */
+  async reviewPack(reviewer: string) {
+    if (reviewer !== 'lawyer' && reviewer !== 'accountant') return fail('invalid_reviewer');
+    return ok(await reviewPack(this.env.DB, reviewer, Boolean(this.env.PII_KEY)));
+  }
+
   async signOff(staffId: string, key: string, input: { signer: string; note?: string }) {
     return signOff(this.env.DB, staffId, key, input, now());
   }
@@ -2157,6 +2248,7 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       kepAddress: string | null;
       eInvoice: boolean;
       reconfirmDays: number;
+      kdvWithholdingTenths?: number;
     },
   ) {
     return updatePartner(this.env.DB, staffId, partnerId, input, now());

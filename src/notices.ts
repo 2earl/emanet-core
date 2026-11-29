@@ -65,7 +65,9 @@ export async function monthSummary(
          (SELECT count(*) FROM cases WHERE partner_id = ?1 AND status = 'expired'
             AND updated_at >= ?2 AND updated_at < ?3) AS expired,
          (SELECT count(*) FROM cases WHERE partner_id = ?1
-            AND status IN ('active', 'pending_identity')) AS open_now`,
+            AND status IN ('active', 'pending_identity')) AS open_now,
+         (SELECT count(*) FROM cases WHERE partner_id = ?1
+            AND status IN ('active', 'pending_identity') AND standing = 1) AS standing_open`,
     )
     .bind(partnerId, from, to)
     .first<Omit<MonthSummary, 'month'>>();
@@ -78,6 +80,7 @@ export async function monthSummary(
     fees_kurus: row?.fees_kurus ?? 0,
     days_to_custody: row?.days_to_custody ?? null,
     open_now: row?.open_now ?? 0,
+    standing_open: row?.standing_open ?? 0,
   };
 }
 
@@ -156,7 +159,7 @@ export async function sendNotices(
       const soon = await db
         .prepare(
           `SELECT count(*) AS n, min(expires_at) AS first FROM cases
-           WHERE partner_id = ? AND status = 'active' AND expires_at > ? AND expires_at <= ?`,
+           WHERE partner_id = ? AND status = 'active' AND standing = 0 AND expires_at > ? AND expires_at <= ?`,
         )
         .bind(t.id, at, at + warning)
         .first<{ n: number; first: number | null }>();

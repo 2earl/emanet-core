@@ -78,10 +78,18 @@ export const SETTINGS = {
   invoice_days: spec('money', 'days', 7, 1, 7),
   /** Payouts at or above this need a second admin's approval. */
   dual_approval_kurus: spec('money', 'kurus', 2_500_000, 0, 1_000_000_000_00),
-  /** Income-tax withholding on payouts, per agent tax profile (accountant to confirm). */
-  withholding_individual_bp: spec('money', 'bp', 0, 0, 5000),
-  withholding_sole_trader_bp: spec('money', 'bp', 0, 0, 5000),
+  /**
+   * Income-tax withholding on payments to agents, on the fee before VAT, per tax class (src/tax.ts;
+   * the accountant confirms each): not registered, GVK 94/2-b; esnaf muafiyeti, GVK 94/13-d;
+   * profession (e-SMM), GVK 94/2-b; commercial and companies, none.
+   */
+  withholding_non_taxpayer_bp: spec('money', 'bp', 2000, 0, 5000),
+  withholding_esnaf_exempt_bp: spec('money', 'bp', 1000, 0, 5000),
+  withholding_professional_bp: spec('money', 'bp', 2000, 0, 5000),
+  withholding_commercial_bp: spec('money', 'bp', 0, 0, 5000),
   withholding_company_bp: spec('money', 'bp', 0, 0, 5000),
+  /** VAT an agent registered for VAT adds to the fee on their invoice or e-SMM. */
+  agent_kdv_bp: spec('money', 'bp', 2000, 0, 5000),
 
   // ---- Privacy and retention ----
   /** How long the photos of a delivery, and a partner's documents, are kept (TTK 82: ten years). */

@@ -12,7 +12,7 @@
  * here means a new AGREEMENT_VERSION; agents who accepted an older version are asked again.
  */
 
-export const AGREEMENT_VERSION = '2026-11-28-taslak-2';
+export const AGREEMENT_VERSION = '2026-11-29-taslak-3';
 
 export type AgreementLocale = 'tr' | 'en';
 
@@ -85,7 +85,9 @@ const AGREEMENT: Record<AgreementLocale, AgreementText> = {
         paragraphs: [
           'Görevli’ye yalnızca, bildirdiği aracın kollukça yakalanıp yediemine teslim edildiğinin Emanet tarafından belgeler üzerinden onaylanması hâlinde ödeme yapılır. Arama, görme bildirimi veya onaylanmayan teslim için ödeme yapılmaz; Görevli’nin masrafları kendisine aittir.',
           'Ödeme tutarı, teslimin onaylandığı tarihte geçerli olan ve uygulamada araç için gösterilen tutardır. Ödeme, alacaklı kurumun ilgili faturayı ödemesinden sonra, Görevli’nin kendi adına kayıtlı ve Emanet’çe doğrulanmış IBAN’ına yapılır.',
-          'Emanet, vergi mevzuatının gerektirdiği kesintileri (gelir vergisi stopajı dâhil) yapar ve gereken belgeyi düzenler. Görevli, vergi mükellefi ise mevzuatın gerektirdiği belgeyi (fatura veya serbest meslek makbuzu) düzenler. Kendi vergi ve sosyal güvenlik yükümlülükleri Görevli’ye aittir.',
+          'Uygulamada gösterilen tutar, KDV hariç hizmet bedelidir. Vergi mükellefi olmayan veya esnaf muafiyetinden yararlanan Görevli için Emanet, ödeme günü gider pusulası düzenler ve Gelir Vergisi Kanunu’nun 94. maddesine göre gelir vergisi stopajını keserek kalanı öder.',
+          'Vergi mükellefi Görevli, hizmet bedeline KDV ekleyerek e-Fatura, e-Arşiv fatura veya e-Serbest Meslek Makbuzu düzenler ve numarasını uygulamaya girer; bu belge olmadan ödeme yapılmaz. Serbest meslek erbabı Görevlinin makbuzunda gösterilen stopaj Emanet tarafından kesilir.',
+          'Görevli, vergi durumunu doğru bildirir ve değiştiğinde günceller; yanlış veya eksik bildirimden doğan vergi ve cezalar Görevli’ye aittir. Kendi vergi ve sosyal güvenlik yükümlülükleri Görevli’ye aittir.',
         ],
       },
       {
@@ -177,7 +179,9 @@ const AGREEMENT: Record<AgreementLocale, AgreementText> = {
         paragraphs: [
           'The Agent is paid only when Emanet has confirmed, on the documents, that the vehicle they reported was seized by the police and delivered to a custodian. Nothing is paid for searching, for a sighting, or for a delivery that isn’t confirmed; the Agent bears their own costs.',
           'The amount is the one in force on the day the delivery is confirmed and shown for the vehicle in the app. It is paid, after the creditor has paid the related invoice, to the IBAN in the Agent’s own name that Emanet has verified.',
-          'Emanet makes the deductions tax law requires (including income tax withholding) and issues the document required. An Agent who is a taxpayer issues the document the law requires of them (an invoice or a self-employment receipt). The Agent’s own tax and social security obligations are theirs.',
+          'The amount shown in the app is the fee before VAT. For an Agent not registered for tax, or exempt as a small tradesperson (esnaf muafiyeti), Emanet issues an expense voucher (gider pusulası) on the day of payment, withholds income tax under article 94 of the Income Tax Law and pays the rest.',
+          'An Agent registered for tax adds VAT to the fee, issues an e-invoice, e-archive invoice or e-self-employment receipt (e-SMM) and enters its number in the app; without that document nothing is paid. For a self-employed professional, Emanet withholds the tax shown on the receipt.',
+          'The Agent states their tax status correctly and updates it when it changes; tax and penalties arising from a wrong or incomplete statement are the Agent’s. The Agent’s own tax and social security obligations are theirs.',
         ],
       },
       {

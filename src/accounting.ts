@@ -8,6 +8,7 @@
 import { auditStatement } from './audit';
 import { open } from './pii';
 import { fail, ok, type Result } from './result';
+import { muhtasarDue } from './tax';
 
 const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const TR_OFFSET = 3 * 3600;
@@ -39,6 +40,9 @@ export interface AccountingMonth {
     tax_office: string | null;
     net_kurus: number;
     kdv_kurus: number;
+    /** KDV tevkifatı: the buyer's share of the VAT, paid by the buyer itself (KDV-2 on its side). */
+    kdv_withholding_tenths: number;
+    kdv_withheld_kurus: number;
     total_kurus: number;
     status: string;
     cases: number;
@@ -66,6 +70,15 @@ export interface AccountingMonth {
     withholding_kurus: number;
     net_kurus: number;
     bank_ref: string | null;
+    /** Fixed when the fee was booked (src/tax.ts); null on payouts from before tax classes. */
+    tax_class: string | null;
+    document_kind: string | null;
+    document_no: string | null;
+    document_at: number | null;
+    kdv_kurus: number;
+    withholding_bp: number;
+    withholding_basis: string | null;
+    delivered_at: number;
   }[];
   journal: {
     entry_id: string;
@@ -88,7 +101,42 @@ export interface AccountingMonth {
     debit: number;
     credit: number;
   };
-  /** Withholding by the agent's tax profile, for the withholding return. */
+  /**
+   * The withholding return (muhtasar ve prim hizmet beyannamesi) for the month: fees credited to
+   * agents in the month (hesaben ödeme, GVK 94), by article and rate. Due on the 26th of next month.
+   */
+  muhtasar: {
+    due: string;
+    rows: {
+      basis: string;
+      tax_class: string;
+      rate_bp: number;
+      payouts: number;
+      gross_kurus: number;
+      withheld_kurus: number;
+    }[];
+    withheld_kurus: number;
+  };
+  /** The VAT return's inputs: sales VAT, the part banks withheld, and VAT on agents' documents. */
+  kdv: {
+    sales_base_kurus: number;
+    sales_kdv_kurus: number;
+    withheld_by_buyers_kurus: number;
+    /** Sales VAT we owe: sales VAT − what buyers withheld. */
+    sales_kdv_due_kurus: number;
+    /** VAT on agents' e-Fatura and e-SMM entered in the month (191). */
+    purchase_kdv_kurus: number;
+  };
+  /** Payouts, from any month, waiting for the agent's own e-Fatura or e-SMM: they can't be paid. */
+  documents_missing: {
+    id: string;
+    agent_id: string;
+    name: string | null;
+    document_kind: string;
+    net_kurus: number;
+    delivered_at: number;
+  }[];
+  /** Kept for older readers: withholding on payments sent in the month, by tax profile. */
   withholding: {
     tax_profile: string;
     payouts: number;
@@ -108,11 +156,11 @@ export async function accountingMonth(
   const bounds = monthBounds(month);
   if (!bounds) return fail('invalid_month');
   const [from, to] = bounds;
-  const [invoices, receipts, payouts, journal, closed] = await db.batch([
+  const [invoices, receipts, payouts, journal, closed, booked, missing] = await db.batch([
     db
       .prepare(
         `SELECT i.id, i.number, i.issued_at, p.legal_name AS partner, p.vkn, p.tax_office,
-           i.net_kurus, i.kdv_kurus, i.total_kurus, i.status,
+           i.net_kurus, i.kdv_kurus, i.kdv_withholding_tenths, i.kdv_withheld_kurus, i.total_kurus, i.status,
            (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
          FROM invoices i JOIN partners p ON p.id = i.partner_id
          WHERE i.issued_at >= ? AND i.issued_at < ? ORDER BY i.issued_at`,
@@ -131,7 +179,8 @@ export async function accountingMonth(
       .prepare(
         `SELECT po.id, po.updated_at AS paid_at, po.agent_id, a.legal_name AS name, a.tckn_enc,
            a.address, a.tax_profile, a.vkn, coalesce(po.iban, a.iban) AS iban, po.gross_kurus, po.withholding_kurus,
-           po.net_kurus, po.bank_ref
+           po.net_kurus, po.bank_ref, po.tax_class, po.document_kind, po.document_no, po.document_at,
+           po.kdv_kurus, po.withholding_bp, po.withholding_basis, po.created_at AS delivered_at
          FROM payouts po JOIN agents a ON a.user_id = po.agent_id
          WHERE po.status = 'sent' AND po.updated_at >= ? AND po.updated_at < ? ORDER BY po.updated_at`,
       )
@@ -148,6 +197,25 @@ export async function accountingMonth(
     db
       .prepare('SELECT closed_by AS by, closed_at AS at FROM closed_months WHERE month = ?')
       .bind(month),
+    // Fees credited to agents in the month: their withholding is declared for this month.
+    db
+      .prepare(
+        `SELECT coalesce(withholding_basis, 'GVK 94') AS basis, coalesce(tax_class, '') AS tax_class,
+           withholding_bp AS rate_bp, count(*) AS payouts, sum(gross_kurus) AS gross_kurus,
+           sum(withholding_kurus) AS withheld_kurus
+         FROM payouts WHERE created_at >= ? AND created_at < ? AND withholding_kurus > 0
+           AND status != 'cancelled'
+         GROUP BY basis, tax_class, withholding_bp ORDER BY basis, tax_class`,
+      )
+      .bind(from, to),
+    db.prepare(
+      `SELECT po.id, po.agent_id, a.legal_name AS name, po.document_kind, po.net_kurus,
+           po.created_at AS delivered_at
+         FROM payouts po JOIN agents a ON a.user_id = po.agent_id
+         WHERE po.document_kind IN ('e_fatura', 'e_smm') AND po.document_no IS NULL
+           AND po.status NOT IN ('sent', 'cancelled')
+         ORDER BY po.created_at LIMIT 200`,
+    ),
   ]);
   type PayoutRow = Omit<AccountingMonth['payouts'][number], 'tckn'> & { tckn_enc: string | null };
   const paid: AccountingMonth['payouts'] = [];
@@ -164,6 +232,7 @@ export async function accountingMonth(
   const rec = (receipts?.results ?? []) as AccountingMonth['receipts'];
   const lines = (journal?.results ?? []) as AccountingMonth['journal'];
   const live = inv.filter((i) => i.status !== 'cancelled');
+  const muhtasarRows = (booked?.results ?? []) as AccountingMonth['muhtasar']['rows'];
   const sum = <T>(rows: T[], pick: (row: T) => number) => rows.reduce((n, row) => n + pick(row), 0);
   const profiles = new Map<string, AccountingMonth['withholding'][number]>();
   for (const p of paid) {
@@ -180,11 +249,17 @@ export async function accountingMonth(
   }
   const incomplete = new Map<string, AccountingMonth['incomplete'][number]>();
   for (const p of paid) {
+    // A gider pusulası names the person, their ID number and address; an agent's own document
+    // needs their tax number. Payouts from before tax classes go by the profile.
+    const ours =
+      p.document_kind === 'gider_pusulasi' ||
+      (p.document_kind === null && p.tax_profile === 'individual');
     const missing = [
       ...(p.name ? [] : ['name']),
-      ...(p.tax_profile === 'individual' && !p.tckn ? ['tckn'] : []),
-      ...(p.tax_profile !== 'individual' && !p.vkn ? ['vkn'] : []),
-      ...(p.address ? [] : ['address']),
+      ...(ours && !p.tckn ? ['tckn'] : []),
+      ...(!ours && !p.vkn ? ['vkn'] : []),
+      ...(ours && !p.address ? ['address'] : []),
+      ...(p.document_kind !== null && !p.document_no ? ['document'] : []),
     ];
     if (missing.length > 0)
       incomplete.set(p.agent_id, { agent_id: p.agent_id, name: p.name, missing });
@@ -210,6 +285,22 @@ export async function accountingMonth(
       debit: sum(lines, (l) => l.debit_kurus),
       credit: sum(lines, (l) => l.credit_kurus),
     },
+    muhtasar: {
+      due: muhtasarDue(month),
+      rows: muhtasarRows,
+      withheld_kurus: sum(muhtasarRows, (r) => r.withheld_kurus),
+    },
+    kdv: {
+      sales_base_kurus: sum(live, (i) => i.net_kurus),
+      sales_kdv_kurus: sum(live, (i) => i.kdv_kurus),
+      withheld_by_buyers_kurus: sum(live, (i) => i.kdv_withheld_kurus),
+      sales_kdv_due_kurus: sum(live, (i) => i.kdv_kurus - i.kdv_withheld_kurus),
+      purchase_kdv_kurus: sum(
+        lines.filter((l) => l.account_code === '191'),
+        (l) => l.debit_kurus - l.credit_kurus,
+      ),
+    },
+    documents_missing: (missing?.results ?? []) as AccountingMonth['documents_missing'],
     withholding: [...profiles.values()],
     incomplete: [...incomplete.values()],
   });

@@ -7,6 +7,8 @@ import {
   journalStatements,
   markPayoutSent,
   orderPayout,
+  payoutDocument,
+  recordPayoutDocument,
   recordReceipt,
   trialBalance,
 } from '../src/ledger';
@@ -152,12 +154,17 @@ describe('from delivery to payout', () => {
   it('delivers every case, pays the agent once on the highest fee, and balances', async () => {
     const { a, b, caseA, caseB, agent, claim, vehicleId } = await deliveredScenario();
     await addCustodyEvidence(agent, claim.id);
+    const withheldBefore = await balanceOf('360');
     const delivery = unwrap(await confirmDelivery(db(), 'staff-3', claim.id, T0 + 4 * HOUR));
     expect(delivery.cases.sort()).toEqual([caseA.id, caseB.id].sort());
+    // Not registered for tax: a gider pusulası and 20 % withheld (GVK 94/2-b), no VAT.
     expect(delivery.payout).toMatchObject({
       gross_kurus: 750_000,
-      withholding_kurus: 0,
-      net_kurus: 750_000,
+      withholding_kurus: 150_000,
+      kdv_kurus: 0,
+      net_kurus: 600_000,
+      tax_class: 'non_taxpayer',
+      document_kind: 'gider_pusulasi',
     });
     expect(unwrap(await getCase(db(), a.id, caseA.id)).status).toBe('delivered');
     expect(unwrap(await getCase(db(), b.id, caseB.id)).delivered_at).toBe(T0 + 4 * HOUR);
@@ -174,7 +181,8 @@ describe('from delivery to payout', () => {
       .bind(vehicleId)
       .first<{ custody_since: number }>();
     expect(vehicle?.custody_since).toBe(T0 + 4 * HOUR);
-    expect(await balanceOf(`320.${agent}`)).toBe(-750_000);
+    expect(await balanceOf(`320.${agent}`)).toBe(-600_000);
+    expect((await balanceOf('360')) - withheldBefore).toBe(-150_000);
 
     // Invoices with 20 % KDV.
     const invoiceA = unwrap(await issueInvoice(db(), 'staff-1', a.id, T0 + DAYS(1)));
@@ -276,6 +284,13 @@ describe('from delivery to payout', () => {
       ),
     );
     expect(await balanceOf(`320.${agent}`)).toBe(0);
+    // We issued the gider pusulası on the day of payment, numbered in this year's series.
+    const sent = await db()
+      .prepare('SELECT document_no, document_at FROM payouts WHERE id = ?')
+      .bind(delivery.payout.id)
+      .first<{ document_no: string; document_at: number }>();
+    expect(sent?.document_no).toMatch(/^GP-\d{4}-\d{6}$/);
+    expect(sent?.document_at).toBe(T0 + DAYS(8));
 
     // The books balance.
     const rows = await trialBalance(db());
@@ -383,19 +398,145 @@ describe('from delivery to payout', () => {
     });
   });
 
-  it('withholds tax by the agent tax profile when the accountant sets a rate', async () => {
-    const { agent, claim } = await deliveredScenario();
+  it('pays an agent registered for VAT against their own document, and deducts its VAT', async () => {
+    const { b, agent, claim } = await deliveredScenario();
+    await db()
+      .prepare(
+        `UPDATE agents SET tax_profile = 'sole_trader', tax_regime = 'professional', vkn = '1234567890' WHERE user_id = ?`,
+      )
+      .bind(agent)
+      .run();
     await addCustodyEvidence(agent, claim.id);
-    await writeSetting(db(), 'withholding_individual_bp', 2000, 'staff-1', T0).run();
+    const delivery = unwrap(await confirmDelivery(db(), 'staff-3', claim.id, T0 + 4 * HOUR));
+    // e-SMM: VAT on top of the fee, 20 % withheld on the fee before VAT.
+    expect(delivery.payout).toMatchObject({
+      gross_kurus: 750_000,
+      kdv_kurus: 150_000,
+      withholding_kurus: 150_000,
+      net_kurus: 750_000,
+      tax_class: 'professional',
+      document_kind: 'e_smm',
+    });
+    expect(await balanceOf(`320.${agent}`)).toBe(-600_000);
+    await db()
+      .prepare(`UPDATE payouts SET status = 'ready' WHERE id = ?`)
+      .bind(delivery.payout.id)
+      .run();
+    expect(await orderPayout(db(), 'staff-1', delivery.payout.id, T0 + DAYS(1))).toMatchObject({
+      error: 'agent_document_missing',
+    });
+    const other = await activeAgent();
+    expect(
+      await recordPayoutDocument(
+        db(),
+        { kind: 'agent', id: other },
+        delivery.payout.id,
+        { number: 'ABC2026000000001', date: '2027-01-02' },
+        T0 + DAYS(1),
+      ),
+    ).toMatchObject({ error: 'not_found' });
+    expect(
+      await recordPayoutDocument(
+        db(),
+        { kind: 'agent', id: agent },
+        delivery.payout.id,
+        { number: '123', date: '2027-01-02' },
+        T0 + DAYS(1),
+      ),
+    ).toMatchObject({ error: 'invalid_document_number' });
+    const day = new Date((T0 + DAYS(1)) * 1000).toISOString().slice(0, 10);
+    const vatBefore = await balanceOf('191');
+    unwrap(
+      await recordPayoutDocument(
+        db(),
+        { kind: 'agent', id: agent },
+        delivery.payout.id,
+        { number: 'abc2026000000001', date: day },
+        T0 + DAYS(1),
+      ),
+    );
+    expect((await balanceOf('191')) - vatBefore).toBe(150_000);
+    expect(await balanceOf(`320.${agent}`)).toBe(-750_000);
+    // Corrected once: the VAT isn't booked twice.
+    unwrap(
+      await recordPayoutDocument(
+        db(),
+        { kind: 'staff', id: 'staff-1' },
+        delivery.payout.id,
+        { number: 'ABC2026000000002', date: day },
+        T0 + DAYS(1),
+      ),
+    );
+    expect((await balanceOf('191')) - vatBefore).toBe(150_000);
+    expect(
+      unwrap(await orderPayout(db(), 'staff-1', delivery.payout.id, T0 + DAYS(1))).status,
+    ).toBe('approved');
+    unwrap(
+      await markPayoutSent(
+        db(),
+        'staff-1',
+        delivery.payout.id,
+        `P-${delivery.payout.id}`,
+        T0 + DAYS(2),
+      ),
+    );
+    expect(await balanceOf(`320.${agent}`)).toBe(0);
+    const doc = unwrap(await payoutDocument(db(), delivery.payout.id));
+    expect(doc).toMatchObject({ document_no: 'ABC2026000000002', withholding_basis: 'GVK 94/2-b' });
+    expect(
+      await recordPayoutDocument(
+        db(),
+        { kind: 'staff', id: 'staff-1' },
+        delivery.payout.id,
+        { number: 'ABC2026000000003', date: day },
+        T0 + DAYS(3),
+      ),
+    ).toMatchObject({ error: 'payout_closed' });
+    expect(b.id).toBeTruthy();
+  });
+
+  it('lets a bank withhold half the VAT on our invoice', async () => {
+    const { b, agent, claim } = await deliveredScenario();
+    await db()
+      .prepare('UPDATE partners SET kdv_withholding_tenths = 5 WHERE id = ?')
+      .bind(b.id)
+      .run();
+    await addCustodyEvidence(agent, claim.id);
+    unwrap(await confirmDelivery(db(), 'staff-3', claim.id, T0 + 4 * HOUR));
+    const invoice = unwrap(await issueInvoice(db(), 'staff-1', b.id, T0 + DAYS(1)));
+    expect(invoice).toMatchObject({
+      net_kurus: 1_500_000,
+      kdv_kurus: 300_000,
+      kdv_withholding_tenths: 5,
+      kdv_withheld_kurus: 150_000,
+      total_kurus: 1_650_000,
+    });
+    expect(await balanceOf(`120.${b.id}`)).toBe(1_650_000);
+    const rows = await trialBalance(db());
+    expect(rows.reduce((s, r) => s + r.debit_kurus, 0)).toBe(
+      rows.reduce((s, r) => s + r.credit_kurus, 0),
+    );
+  });
+
+  it('follows the rates the accountant sets, per tax class', async () => {
+    const { agent, claim } = await deliveredScenario();
+    await db()
+      .prepare(`UPDATE agents SET tax_regime = 'esnaf_exempt' WHERE user_id = ?`)
+      .bind(agent)
+      .run();
+    await addCustodyEvidence(agent, claim.id);
+    await writeSetting(db(), 'withholding_esnaf_exempt_bp', 200, 'staff-1', T0).run();
     try {
       const delivery = unwrap(await confirmDelivery(db(), 'staff-3', claim.id, T0 + 4 * HOUR));
       expect(delivery.payout).toMatchObject({
-        gross_kurus: 750_000,
-        withholding_kurus: 150_000,
-        net_kurus: 600_000,
+        withholding_kurus: 15_000,
+        net_kurus: 735_000,
+        tax_class: 'esnaf_exempt',
       });
+      const doc = unwrap(await payoutDocument(db(), delivery.payout.id));
+      expect(doc).toMatchObject({ withholding_bp: 200, withholding_basis: 'GVK 94/13-d' });
     } finally {
-      await writeSetting(db(), 'withholding_individual_bp', 0, 'staff-1', T0).run();
+      await writeSetting(db(), 'withholding_esnaf_exempt_bp', 1000, 'staff-1', T0).run();
     }
   });
 });

@@ -21,6 +21,15 @@ import { cooldownStatement, orphanReviewsStatement } from './claims';
 import { payoutFor, percentOf, type PayoutRule } from './pricing';
 import { fail, newId, ok, type Result } from './result';
 import { readSettings } from './settings';
+import {
+  E_DOCUMENT_NUMBER,
+  TAX_RULES,
+  taxClassOf,
+  type DocumentKind,
+  type TaxClass,
+  type TaxProfile,
+  type TaxRegime,
+} from './tax';
 
 type AccountKind = 'asset' | 'liability' | 'revenue' | 'expense';
 
@@ -143,7 +152,15 @@ export async function setPayoutRule(
 export interface Delivery {
   vehicle_id: string;
   cases: string[];
-  payout: { id: string; gross_kurus: number; withholding_kurus: number; net_kurus: number };
+  payout: {
+    id: string;
+    gross_kurus: number;
+    withholding_kurus: number;
+    kdv_kurus: number;
+    net_kurus: number;
+    tax_class: TaxClass;
+    document_kind: DocumentKind;
+  };
 }
 
 /**
@@ -159,7 +176,7 @@ export async function confirmDelivery(
 ): Promise<Result<Delivery>> {
   const claim = await db
     .prepare(
-      `SELECT c.id, c.vehicle_id, c.agent_id, c.state, a.tax_profile FROM claims c
+      `SELECT c.id, c.vehicle_id, c.agent_id, c.state, a.tax_profile, a.tax_regime FROM claims c
        JOIN agents a ON a.user_id = c.agent_id
        WHERE c.id = ? AND c.closed_at IS NULL`,
     )
@@ -169,7 +186,8 @@ export async function confirmDelivery(
       vehicle_id: string;
       agent_id: string;
       state: string;
-      tax_profile: 'individual' | 'sole_trader' | 'company';
+      tax_profile: TaxProfile;
+      tax_regime: TaxRegime | null;
     }>();
   if (!claim) return fail('not_found');
   if (claim.state !== 'reporting') return fail('no_sighting');
@@ -201,8 +219,14 @@ export async function confirmDelivery(
   if (!ruleRow) return fail('no_payout_rule');
   const settings = await readSettings(db);
   const gross = payoutFor(JSON.parse(ruleRow.rule) as PayoutRule, top.fee_kurus);
-  const withholding = percentOf(gross, settings[`withholding_${claim.tax_profile}_bp`]);
-  const net = gross - withholding;
+  // The tax class is fixed now: what the law wants for this payment, whatever the agent changes later.
+  const taxClass = taxClassOf(claim.tax_profile, claim.tax_regime);
+  const rule = TAX_RULES[taxClass];
+  const withholdingBp = settings[rule.rate];
+  const withholding = percentOf(gross, withholdingBp);
+  // VAT on the agent's own document: owed to them, and booked (191) once that document is in.
+  const kdv = rule.kdv ? percentOf(gross, settings.agent_kdv_bp) : 0;
+  const net = gross + kdv - withholding;
   const payoutId = newId();
 
   const statements: D1PreparedStatement[] = [
@@ -234,7 +258,9 @@ export async function confirmDelivery(
     db
       .prepare(
         `INSERT INTO payouts (id, agent_id, vehicle_id, case_id, gross_kurus, withholding_kurus,
-           net_kurus, status, confirmed_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           net_kurus, status, confirmed_by, created_at, updated_at, tax_class, document_kind,
+           withholding_bp, withholding_basis, kdv_kurus)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         payoutId,
@@ -248,6 +274,11 @@ export async function confirmDelivery(
         staffId,
         at,
         at,
+        taxClass,
+        rule.document,
+        withholdingBp,
+        withholding > 0 ? rule.basis : null,
+        kdv,
       ),
     // A payout rule can yield nothing (a 0 % share): then there is no fee to book.
     ...(gross === 0
@@ -260,9 +291,11 @@ export async function confirmDelivery(
             caseId: top.id,
             refId: payoutId,
             createdBy: staffId,
+            // Credited to the agent's account now: for withholding that is "hesaben ödeme"
+            // (GVK 94), so this month's return declares it (docs/ACCOUNTING.md).
             lines: [
               { account: '740', debit: gross },
-              { account: payable(claim.agent_id), credit: net },
+              { account: payable(claim.agent_id), credit: gross - withholding },
               { account: '360', credit: withholding },
             ],
           },
@@ -292,7 +325,15 @@ export async function confirmDelivery(
   return ok({
     vehicle_id: claim.vehicle_id,
     cases: cases.map((row) => row.id),
-    payout: { id: payoutId, gross_kurus: gross, withholding_kurus: withholding, net_kurus: net },
+    payout: {
+      id: payoutId,
+      gross_kurus: gross,
+      withholding_kurus: withholding,
+      kdv_kurus: kdv,
+      net_kurus: net,
+      tax_class: taxClass,
+      document_kind: rule.document,
+    },
   });
 }
 
@@ -413,6 +454,10 @@ export interface Invoice {
   partner_id: string;
   net_kurus: number;
   kdv_kurus: number;
+  /** KDV tevkifatı: the part of the VAT the buyer pays to the tax office itself. */
+  kdv_withholding_tenths: number;
+  kdv_withheld_kurus: number;
+  /** What the buyer pays us: net + VAT − the VAT it withholds. */
   total_kurus: number;
   cases: string[];
 }
@@ -446,15 +491,25 @@ export async function issueInvoice(
   }));
   const net = lines.reduce((sum, line) => sum + line.net, 0);
   const kdv = lines.reduce((sum, line) => sum + line.kdv, 0);
+  // A "belirlenmiş alıcı" (a bank) withholds part of the VAT and pays it itself (KDV GUT
+  // I/C-2.1.3.4.1): we invoice the full VAT, collect the rest, and owe only that (391).
+  const partner = await db
+    .prepare('SELECT kdv_withholding_tenths FROM partners WHERE id = ?')
+    .bind(partnerId)
+    .first<{ kdv_withholding_tenths: number }>();
+  const tenths = partner?.kdv_withholding_tenths ?? 0;
+  const withheld = Math.round((kdv * tenths) / 10);
+  const total = net + kdv - withheld;
   const id = newId();
   try {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO invoices (id, partner_id, issued_at, net_kurus, kdv_kurus, total_kurus, created_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO invoices (id, partner_id, issued_at, net_kurus, kdv_kurus, total_kurus, created_by,
+             kdv_withholding_tenths, kdv_withheld_kurus)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, partnerId, at, net, kdv, net + kdv, staffId),
+        .bind(id, partnerId, at, net, kdv, total, staffId, tenths, withheld),
       ...lines.map((line) =>
         db
           .prepare(
@@ -470,16 +525,16 @@ export async function issueInvoice(
           refId: id,
           createdBy: staffId,
           lines: [
-            { account: receivable(partnerId), debit: net + kdv },
+            { account: receivable(partnerId), debit: total },
             { account: '600', credit: net },
-            { account: '391', credit: kdv },
+            { account: '391', credit: kdv - withheld },
           ],
         },
         at,
       ),
       outboxStatement(db, at, partnerId, 'invoice.issued', {
         invoice_id: id,
-        total_kurus: net + kdv,
+        total_kurus: total,
       }),
       auditStatement(db, at, `staff:${staffId}`, 'invoice.issued', `invoice:${id}`, {
         partner: partnerId,
@@ -497,7 +552,9 @@ export async function issueInvoice(
     partner_id: partnerId,
     net_kurus: net,
     kdv_kurus: kdv,
-    total_kurus: net + kdv,
+    kdv_withholding_tenths: tenths,
+    kdv_withheld_kurus: withheld,
+    total_kurus: total,
     cases: lines.map((line) => line.caseId),
   });
 }
@@ -698,12 +755,14 @@ export async function orderPayout(
   const payout = await db
     .prepare(
       `SELECT p.status, p.gross_kurus, p.ordered_by, p.confirmed_by, p.iban, a.iban AS agent_iban,
-         a.iban_verified_at
+         a.iban_verified_at, p.document_kind, p.document_no
        FROM payouts p JOIN agents a ON a.user_id = p.agent_id WHERE p.id = ?`,
     )
     .bind(payoutId)
     .first<{
       status: string;
+      document_kind: DocumentKind | null;
+      document_no: string | null;
       gross_kurus: number;
       ordered_by: string | null;
       confirmed_by: string | null;
@@ -713,6 +772,14 @@ export async function orderPayout(
     }>();
   if (!payout) return fail('not_found');
   if (payout.status !== 'ready') return fail('payout_not_ready', payout.status);
+  // An agent registered for tax is paid against their own e-Fatura or e-SMM (VUK 229, 236): no
+  // document, no payment, and no VAT to deduct.
+  if (
+    (payout.document_kind === 'e_fatura' || payout.document_kind === 'e_smm') &&
+    payout.document_no === null
+  ) {
+    return fail('agent_document_missing');
+  }
   // Money goes only to an IBAN staff have checked is in the agent's own name.
   if (payout.iban_verified_at === null || payout.agent_iban === null) {
     return fail('iban_not_verified');
@@ -786,11 +853,12 @@ export async function markPayoutSent(
   const payout = await db
     .prepare(
       `SELECT p.agent_id, p.case_id, p.net_kurus, p.status, p.iban, a.iban AS agent_iban,
-         a.iban_verified_at
+         a.iban_verified_at, p.document_kind
        FROM payouts p JOIN agents a ON a.user_id = p.agent_id WHERE p.id = ?`,
     )
     .bind(payoutId)
     .first<{
+      document_kind: DocumentKind | null;
       agent_id: string;
       case_id: string;
       net_kurus: number;
@@ -811,13 +879,39 @@ export async function markPayoutSent(
     return fail('iban_changed');
   }
   if (!bankRef.trim()) return fail('missing_bank_ref');
+  // Paying someone without a tax registration, we issue the gider pusulası (VUK 234), dated and
+  // numbered on the day of payment: GP-<year>-<six digits>, one series a year.
+  const year = new Date((at + 3 * 3600) * 1000).getUTCFullYear();
+  const gp =
+    payout.document_kind === 'gider_pusulasi'
+      ? `GP-${String(year)}-${String(
+          ((
+            await db
+              .prepare(
+                `SELECT count(*) AS n FROM payouts WHERE document_kind = 'gider_pusulasi' AND document_no LIKE ?`,
+              )
+              .bind(`GP-${String(year)}-%`)
+              .first<{ n: number }>()
+          )?.n ?? 0) + 1,
+        ).padStart(6, '0')}`
+      : null;
   try {
     await db.batch([
       db
         .prepare(
-          `UPDATE payouts SET status = 'sent', bank_ref = ?, updated_at = ? WHERE id = ? AND status = 'approved'`,
+          `UPDATE payouts SET status = 'sent', bank_ref = ?, updated_at = ?,
+             document_no = coalesce(?, document_no), document_at = coalesce(?, document_at),
+             document_by = coalesce(?, document_by)
+           WHERE id = ? AND status = 'approved'`,
         )
-        .bind(bankRef.trim(), at, payoutId),
+        .bind(
+          bankRef.trim(),
+          at,
+          gp,
+          gp === null ? null : at,
+          gp === null ? null : `staff:${staffId}`,
+          payoutId,
+        ),
       ...journalStatements(
         db,
         {
@@ -849,6 +943,156 @@ export async function markPayoutSent(
     throw error;
   }
   return ok(null);
+}
+
+/**
+ * The agent's own e-Fatura, e-Arşiv invoice or e-SMM for a payout, entered by the agent in Emanet
+ * Saha or by staff. The first time, its VAT becomes deductible (191) and is owed to the agent; the
+ * number can be corrected until the payout is sent. Not for a gider pusulası: we issue that.
+ */
+export async function recordPayoutDocument(
+  db: D1Database,
+  actor: { kind: 'agent' | 'staff'; id: string },
+  payoutId: string,
+  input: { number: string; date: string },
+  at: number,
+): Promise<Result<{ document_no: string; document_at: number }>> {
+  const payout = await db
+    .prepare(
+      'SELECT agent_id, case_id, status, document_kind, document_no, kdv_kurus FROM payouts WHERE id = ?',
+    )
+    .bind(payoutId)
+    .first<{
+      agent_id: string;
+      case_id: string;
+      status: string;
+      document_kind: DocumentKind | null;
+      document_no: string | null;
+      kdv_kurus: number;
+    }>();
+  if (!payout || (actor.kind === 'agent' && payout.agent_id !== actor.id)) return fail('not_found');
+  if (payout.document_kind !== 'e_fatura' && payout.document_kind !== 'e_smm') {
+    return fail('no_agent_document');
+  }
+  if (payout.status === 'sent' || payout.status === 'cancelled') {
+    return fail('payout_closed', payout.status);
+  }
+  const number = typeof input.number === 'string' ? input.number.trim().toUpperCase() : '';
+  if (!E_DOCUMENT_NUMBER.test(number)) return fail('invalid_document_number');
+  const date = typeof input.date === 'string' ? input.date.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail('invalid_document_date');
+  // The document's date, at noon Turkey time; not before the work, not in the future.
+  const documentAt = Date.parse(`${date}T12:00:00+03:00`) / 1000;
+  const booked = await db
+    .prepare('SELECT created_at FROM payouts WHERE id = ?')
+    .bind(payoutId)
+    .first<{ created_at: number }>();
+  if (
+    !Number.isFinite(documentAt) ||
+    documentAt > at + 86_400 ||
+    documentAt < (booked?.created_at ?? 0) - 86_400
+  ) {
+    return fail('invalid_document_date');
+  }
+  const by = `${actor.kind}:${actor.id}`;
+  const first = payout.document_no === null;
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE payouts SET document_no = ?, document_at = ?, document_by = ?, updated_at = ?
+           WHERE id = ? AND status NOT IN ('sent', 'cancelled')`,
+        )
+        .bind(number, documentAt, by, at, payoutId),
+      ...(first && payout.kdv_kurus > 0
+        ? journalStatements(
+            db,
+            {
+              kind: 'agent_document',
+              memo: `Agent document ${number}`,
+              caseId: payout.case_id,
+              refId: payoutId,
+              createdBy: by,
+              lines: [
+                { account: '191', debit: payout.kdv_kurus },
+                { account: payable(payout.agent_id), credit: payout.kdv_kurus },
+              ],
+            },
+            at,
+          )
+        : []),
+      auditStatement(db, at, by, 'payout.document', `payout:${payoutId}`, {
+        number,
+        before: payout.document_no,
+      }),
+    ]);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /UNIQUE constraint failed: payouts\.document/.test(error.message)
+    ) {
+      return fail('document_number_taken');
+    }
+    if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) {
+      return fail('conflict_retry');
+    }
+    throw error;
+  }
+  return ok({ document_no: number, document_at: documentAt });
+}
+
+export interface PayoutDocument {
+  id: string;
+  document_kind: DocumentKind | null;
+  document_no: string | null;
+  document_at: number | null;
+  tax_class: TaxClass | null;
+  /** Fee before VAT, VAT, withholding (rate and article), and what is paid. */
+  gross_kurus: number;
+  kdv_kurus: number;
+  withholding_bp: number;
+  withholding_basis: string | null;
+  withholding_kurus: number;
+  net_kurus: number;
+  status: string;
+  delivered_at: number;
+  paid_at: number | null;
+  plate: string | null;
+  agent: { id: string; name: string | null; address: string | null; vkn: string | null };
+}
+
+/**
+ * Everything a payment's tax document needs, but the ID number (the caller opens that where it
+ * must): the gider pusulası we print, or what the agent puts on their own invoice or e-SMM.
+ */
+export async function payoutDocument(
+  db: D1Database,
+  payoutId: string,
+): Promise<Result<PayoutDocument & { tckn_enc: string | null }>> {
+  const row = await db
+    .prepare(
+      `SELECT p.id, p.document_kind, p.document_no, p.document_at, p.tax_class, p.gross_kurus,
+         p.kdv_kurus, p.withholding_bp, p.withholding_basis, p.withholding_kurus, p.net_kurus,
+         p.status, p.created_at AS delivered_at,
+         CASE WHEN p.status = 'sent' THEN p.updated_at END AS paid_at,
+         (SELECT plate FROM vehicle_plates vp WHERE vp.vehicle_id = p.vehicle_id
+            ORDER BY vp.valid_to IS NULL DESC, vp.valid_from DESC LIMIT 1) AS plate,
+         a.user_id AS agent_id, a.legal_name, a.address, a.vkn, a.tckn_enc
+       FROM payouts p JOIN agents a ON a.user_id = p.agent_id WHERE p.id = ?`,
+    )
+    .bind(payoutId)
+    .first<
+      Omit<PayoutDocument, 'agent'> & {
+        agent_id: string;
+        legal_name: string | null;
+        address: string | null;
+        vkn: string | null;
+        tckn_enc: string | null;
+      }
+    >();
+  if (!row) return fail('not_found');
+  const { agent_id, legal_name, address, vkn, ...rest } = row;
+  return ok({ ...rest, agent: { id: agent_id, name: legal_name, address, vkn } });
 }
 
 // ---------------------------------------------------------------------------------------------
