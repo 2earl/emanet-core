@@ -200,6 +200,13 @@ describe('a vehicle already in custody', () => {
       ['pending_identity', 'in_custody'],
     ]);
     expect(detail.claims[0]?.close_reason).toBe('delivered');
+    // A standing case shows no expiry to staff either.
+    const waiting = detail.cases.find((c) => c.status === 'pending_identity');
+    await db().prepare('UPDATE cases SET standing = 1 WHERE id = ?').bind(waiting?.id).run();
+    const after = unwrap(await vehicleDetail(db(), vehicleId)).cases.find(
+      (c) => c.id === waiting?.id,
+    );
+    expect(after).toMatchObject({ standing: 1, expires_at: null });
     expect(detail.payouts).toHaveLength(1);
     // The payout says which vehicle and which creditors it waits on.
     const payout = (await listPayouts(db(), null)).find(
