@@ -22,6 +22,7 @@ export const DESTRUCTION_ACTIONS = [
   'retention.deleted_accounts_purged',
   'retention.webhook_deliveries_purged',
   'retention.csv_uploads_purged',
+  'retention.mail_failures_purged',
 ] as const;
 
 /** What another app reports it destroyed on its own (its database, not the core's). */
