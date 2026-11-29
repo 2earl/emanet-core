@@ -561,7 +561,7 @@ export async function recordSighting(
     photo_sha256?: string;
   },
   at: number,
-): Promise<Result<Claim>> {
+): Promise<Result<Claim & { repeated?: true }>> {
   const claim = await openClaim(db, agentId, claimId, at);
   if (!claim) return fail('not_found');
   // A phone that lost its connection after we had the sighting sends it again: the same photo
@@ -571,7 +571,7 @@ export async function recordSighting(
       .prepare('SELECT 1 FROM evidence WHERE claim_id = ? AND sha256 = ?')
       .bind(claimId, sighting.photo_sha256)
       .first();
-    if (seen) return ok(claim);
+    if (seen) return ok({ ...claim, repeated: true as const });
   }
   // Values arrive over RPC from a phone: NaN passes a plain range check.
   if (

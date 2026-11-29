@@ -213,7 +213,9 @@ describe('hunts and claims', () => {
       )?.n;
     expect(await count()).toBe(1);
     const again = { lat: 41.02, lng: 29.01, taken_at: T0 + 20 * HOUR, photo_sha256: photo.sha256 };
-    unwrap(await recordSighting(db(), agent, claim.id, again, T0 + 21 * HOUR));
+    expect(
+      unwrap(await recordSighting(db(), agent, claim.id, again, T0 + 21 * HOUR)),
+    ).toMatchObject({ repeated: true });
     expect(await count()).toBe(1);
     // Another photo is another sighting.
     unwrap(
