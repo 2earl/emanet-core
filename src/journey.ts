@@ -298,7 +298,8 @@ export async function bookCall(
     db
       .prepare(
         `UPDATE agents SET call_at = ?, call_booked_by = ?, call_booked_at = ?, call_reply = NULL,
-           call_reply_note = NULL, call_replied_at = NULL, updated_at = ?
+           call_reply_note = NULL, call_replied_at = NULL, call_reminded_at = NULL, call_nudged_at = NULL,
+           updated_at = ?
          WHERE user_id = ? AND status = 'kyc_pending'`,
       )
       .bind(callAt, staffId, at, at, agentId),
@@ -356,4 +357,97 @@ export async function callReplyNotice(
   } catch {
     return false;
   }
+}
+
+// ---- Keeping the line moving ---------------------------------------------------------------------
+
+/** How long before a confirmed call the applicant is reminded. */
+export const CALL_REMINDER_BEFORE = 3 * 3600;
+/** How long a proposed time may wait for an answer before the applicant is asked again. */
+export const CALL_NUDGE_AFTER = 86_400;
+/** An application whose move is the team's, untouched this long, is named in the morning email. */
+export const STALLED_AFTER = 2 * 86_400;
+
+export type CallNotice =
+  | { kind: 'reminder'; agentId: string; at: number }
+  | { kind: 'nudge'; agentId: string; at: number };
+
+/**
+ * Every run of the cron: a reminder a few hours before a confirmed call, and the proposed time
+ * again when it has gone unanswered for a day. Each is marked before it is sent, so a slow mail
+ * service never sends two.
+ */
+export async function callReminders(
+  db: D1Database,
+  notify: (notice: CallNotice) => Promise<unknown>,
+  at: number,
+): Promise<number> {
+  const { results: due } = await db
+    .prepare(
+      `SELECT user_id, call_at, call_reply FROM agents
+       WHERE status = 'kyc_pending' AND erased_at IS NULL AND call_at > ? AND (
+         (call_reply = 'confirmed' AND call_reminded_at IS NULL AND call_at <= ?)
+         OR (call_reply IS NULL AND call_nudged_at IS NULL AND call_booked_at <= ? AND call_at > ?))
+       LIMIT 50`,
+    )
+    .bind(at, at + CALL_REMINDER_BEFORE, at - CALL_NUDGE_AFTER, at + 3600)
+    .all<{ user_id: string; call_at: number; call_reply: string | null }>();
+  let sent = 0;
+  for (const row of due) {
+    const reminder = row.call_reply === 'confirmed';
+    const marked = await db
+      .prepare(
+        reminder
+          ? `UPDATE agents SET call_reminded_at = ? WHERE user_id = ? AND call_at = ? AND call_reminded_at IS NULL`
+          : `UPDATE agents SET call_nudged_at = ? WHERE user_id = ? AND call_at = ? AND call_nudged_at IS NULL`,
+      )
+      .bind(at, row.user_id, row.call_at)
+      .run();
+    if (marked.meta.changes !== 1) continue;
+    await notify({ kind: reminder ? 'reminder' : 'nudge', agentId: row.user_id, at: row.call_at });
+    sent++;
+  }
+  return sent;
+}
+
+export interface WaitingApplications {
+  /** Applications whose move is the team's. */
+  staff: number;
+  /** Of those, untouched for STALLED_AFTER. */
+  stalled: number;
+  /** Confirmed or proposed calls whose time is two hours past with no result recorded. */
+  calls_unrecorded: number;
+}
+
+/** The last time anything happened on an application, on either side. */
+const MOVED_AT = `max(
+  coalesce(a.submitted_at, 0), coalesce(a.call_booked_at, 0), coalesce(a.call_replied_at, 0),
+  coalesce((SELECT max(d.decided_at) FROM agent_documents d WHERE d.agent_id = a.user_id), 0),
+  coalesce((SELECT max(k.created_at) FROM kyc_checks k WHERE k.agent_id = a.user_id), 0),
+  coalesce((SELECT max(r.answered_at) FROM agent_requests r WHERE r.agent_id = a.user_id), 0),
+  coalesce((SELECT max(r.closed_at) FROM agent_requests r WHERE r.agent_id = a.user_id), 0))`;
+
+export async function waitingApplications(
+  db: D1Database,
+  at: number,
+): Promise<WaitingApplications> {
+  const settings = await readSettings(db);
+  const { results } = await db
+    .prepare(
+      `SELECT ${JOURNEY_COLUMNS}, ${MOVED_AT} AS moved_at
+       FROM agents a WHERE a.status = 'kyc_pending' AND a.erased_at IS NULL`,
+    )
+    .all<JourneyRow & { moved_at: number }>();
+  let staff = 0;
+  let stalled = 0;
+  let unrecorded = 0;
+  for (const row of results) {
+    const journey = journeyOf(factsOf(row, settings.require_documents === 1));
+    if (journey.turn === 'staff') {
+      staff++;
+      if (row.moved_at < at - STALLED_AFTER) stalled++;
+    }
+    if (row.j_call_at !== null && row.j_call_at < at - 2 * 3600) unrecorded++;
+  }
+  return { staff, stalled, calls_unrecorded: unrecorded };
 }

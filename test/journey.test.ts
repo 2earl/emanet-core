@@ -4,7 +4,14 @@ import { AGREEMENT_VERSION } from '../src/agent-agreement';
 import { updateProfile } from '../src/agents';
 import { registerAgent } from '../src/claims';
 import type { ControlApi, FieldApi } from '../src/index';
-import { journeyOf, type JourneyFacts } from '../src/journey';
+import {
+  callReminders,
+  journeyOf,
+  waitingApplications,
+  type CallNotice,
+  type JourneyFacts,
+} from '../src/journey';
+import { lateRequestsMail } from '../src/mail';
 import { db, randomMobile, randomTckn, T0, unwrap, verifiedEmail } from './helpers';
 
 const facts = (over: Partial<JourneyFacts> = {}): JourneyFacts => ({
@@ -184,5 +191,72 @@ describe('joining from both sides', () => {
       .bind(email.toLowerCase(), T0, T0)
       .run();
     expect(unwrap(await field.mailProblem(id))).toMatchObject({ address: email.toLowerCase() });
+  });
+});
+
+describe('keeping the line moving', () => {
+  const pending = async (set: string, ...values: unknown[]) => {
+    const id = crypto.randomUUID();
+    await registerAgent(db(), id, T0);
+    await db()
+      .prepare(
+        `UPDATE agents SET status = 'kyc_pending', legal_name = 'Bekleyen Saha', submitted_at = ?,
+           email = ?, email_verified_at = ?, ${set} WHERE user_id = ?`,
+      )
+      .bind(T0, `${id}@agent.example`, T0, ...values, id)
+      .run();
+    return id;
+  };
+
+  it('reminds before a confirmed call and asks again about an unanswered time, once each', async () => {
+    const at = T0 + 10 * 86_400;
+    const soon = await pending(
+      "call_at = ?, call_booked_at = ?, call_reply = 'confirmed'",
+      at + 3600,
+      at - 86_400,
+    );
+    const later = await pending(
+      "call_at = ?, call_booked_at = ?, call_reply = 'confirmed'",
+      at + 86_400,
+      at - 3600,
+    );
+    const silent = await pending('call_at = ?, call_booked_at = ?', at + 86_400, at - 2 * 86_400);
+    const fresh = await pending('call_at = ?, call_booked_at = ?', at + 86_400, at - 3600);
+    const sent: CallNotice[] = [];
+    const notify = (n: CallNotice) => {
+      sent.push(n);
+      return Promise.resolve(true);
+    };
+    await callReminders(db(), notify, at);
+    const mine = (id: string) => sent.filter((n) => n.agentId === id).map((n) => n.kind);
+    expect(mine(soon)).toEqual(['reminder']);
+    expect(mine(silent)).toEqual(['nudge']);
+    expect(mine(later)).toEqual([]);
+    expect(mine(fresh)).toEqual([]);
+    await callReminders(db(), notify, at + 60);
+    expect(mine(soon)).toEqual(['reminder']);
+    expect(mine(silent)).toEqual(['nudge']);
+  });
+
+  it('counts applications waiting on the team and calls with no result', async () => {
+    const at = T0 + 20 * 86_400;
+    const before = await waitingApplications(db(), at);
+    // Sent long ago, documents unchecked: the team's move, stalled.
+    await pending('call_at = NULL');
+    // A call two days past its time, not recorded.
+    await pending("call_at = ?, call_reply = 'confirmed'", at - 2 * 86_400);
+    const after = await waitingApplications(db(), at);
+    expect(after.staff - before.staff).toBe(2);
+    expect(after.stalled - before.stalled).toBe(2);
+    expect(after.calls_unrecorded - before.calls_unrecorded).toBe(1);
+    const mail = lateRequestsMail(
+      'staff@example',
+      { late: 0, unanswered: 0, stalled: 2, calls_unrecorded: 1 },
+      'u',
+    );
+    expect(mail.rows?.map((r) => r.label)).toEqual([
+      '2 başvuru iki günden uzun süredir sizde bekliyor',
+      '1 görüntülü görüşmenin saati geçti, sonucu kaydedilmedi',
+    ]);
   });
 });

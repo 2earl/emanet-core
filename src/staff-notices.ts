@@ -3,6 +3,7 @@
  * sealed archive record or file was opened. The opening is already in the audit log; this makes
  * sure someone looks. Sending never fails what it reports.
  */
+import { waitingApplications } from './journey';
 import { archiveOpenedMail, lateRequestsMail, type Send } from './mail';
 
 export async function archiveOpenedNotice(
@@ -21,8 +22,10 @@ export async function archiveOpenedNotice(
 const DAY = 86_400;
 
 /**
- * Once a day: how many requests to agents are past their time limit, and how many answers have
- * waited for staff more than two days. Nothing is sent when both are zero.
+ * Once a day: how many requests to agents are past their time limit, how many answers have
+ * waited for staff more than two days, how many applications have waited on the team more than
+ * two days, and how many calls are past their time with no result. Nothing is sent when all are
+ * zero.
  */
 export async function lateRequestsNotice(
   db: D1Database,
@@ -41,9 +44,14 @@ export async function lateRequestsNotice(
     )
     .bind(at, at - 2 * DAY)
     .first<{ late: number; unanswered: number }>();
-  const counts = row ?? { late: 0, unanswered: 0 };
-  if (counts.late + counts.unanswered === 0) return 0;
-  return (await send(lateRequestsMail(to, counts, `${merkez}/agents`))) ? 1 : 0;
+  const waiting = await waitingApplications(db, at);
+  const counts = {
+    ...(row ?? { late: 0, unanswered: 0 }),
+    stalled: waiting.stalled,
+    calls_unrecorded: waiting.calls_unrecorded,
+  };
+  if (counts.late + counts.unanswered + counts.stalled + counts.calls_unrecorded === 0) return 0;
+  return (await send(lateRequestsMail(to, counts, `${merkez}/agents?turn=staff`))) ? 1 : 0;
 }
 
 /** Nine in the morning in Istanbul, give or take the five minutes between two runs of the cron. */

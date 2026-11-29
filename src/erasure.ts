@@ -309,7 +309,7 @@ export async function eraseAgent(
            iban = NULL, iban_verified_at = NULL, vkn = NULL, phone = NULL, phone_verified_at = NULL,
            email = NULL, email_verified_at = NULL, birth_year = NULL, review_note = NULL,
            call_at = NULL, call_booked_by = NULL, call_booked_at = NULL, call_reply = NULL,
-           call_reply_note = NULL, call_replied_at = NULL,
+           call_reply_note = NULL, call_replied_at = NULL, call_reminded_at = NULL, call_nudged_at = NULL,
            tckn_enc = CASE WHEN ?1 THEN tckn_enc ELSE NULL END,
            address = CASE WHEN ?1 THEN address ELSE NULL END,
            erased_at = ?2, updated_at = ?2
