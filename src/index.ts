@@ -26,6 +26,7 @@ import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { auditStatement } from './audit';
 import { open } from './pii';
+import { reviewPack } from './review-pack';
 import { mailFailures, mailProblem, purgeMailFailures } from './mail';
 import { anchorSeals, checkAuditSeals, sealAuditDays } from './audit-seal';
 import { destructionRegister, recordReportedDestruction } from './destruction';
@@ -2159,6 +2160,12 @@ export class ControlApi extends WorkerEntrypoint<Env> {
 
   async readiness() {
     return ok(await readiness(this.env.DB, Boolean(this.env.PII_KEY)));
+  }
+
+  /** The lawyer's or the accountant's review pack, to print and have signed. */
+  async reviewPack(reviewer: string) {
+    if (reviewer !== 'lawyer' && reviewer !== 'accountant') return fail('invalid_reviewer');
+    return ok(await reviewPack(this.env.DB, reviewer, Boolean(this.env.PII_KEY)));
   }
 
   async signOff(staffId: string, key: string, input: { signer: string; note?: string }) {
