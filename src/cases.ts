@@ -422,6 +422,8 @@ export async function listCases(
     search?: string;
     /** Most recently changed first (the pages); the API reads oldest first to sync. */
     newest?: boolean;
+    /** Only open cases (active or waiting) whose confirmation runs out by this time. */
+    expiringBefore?: number;
   },
 ): Promise<Result<{ cases: CaseView[]; next_cursor: string | null }>> {
   const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
@@ -437,6 +439,10 @@ export async function listCases(
   }
   const where = ['partner_id = ?', '(? IS NULL OR status = ?)'];
   const binds: unknown[] = [partnerId, query.status ?? null, query.status ?? null];
+  if (typeof query.expiringBefore === 'number') {
+    where.push(`status IN ('active', 'pending_identity') AND expires_at <= ?`);
+    binds.push(query.expiringBefore);
+  }
   const search = query.search?.trim() ?? '';
   if (search) {
     const plate = normalizePlate(search);
@@ -486,6 +492,33 @@ export async function custodyReview(
   return row?.custody_since
     ? { kind: 'in_custody', detail: { custody_since: row.custody_since } }
     : null;
+}
+
+/**
+ * The partner's own cases by their references, for acting on a list (confirm or withdraw many
+ * from a file). References not found are left out; at most 2,000 at once.
+ */
+export async function casesByRefs(
+  db: D1Database,
+  partnerId: string,
+  refs: readonly string[],
+): Promise<Result<{ id: string; external_ref: string; status: CaseStatus }[]>> {
+  const wanted = [
+    ...new Set(refs.map((r) => (typeof r === 'string' ? r.trim() : '')).filter(Boolean)),
+  ];
+  if (wanted.length > 2000) return fail('too_many_refs');
+  const found: { id: string; external_ref: string; status: CaseStatus }[] = [];
+  for (let i = 0; i < wanted.length; i += 90) {
+    const chunk = wanted.slice(i, i + 90);
+    const { results } = await db
+      .prepare(
+        `SELECT id, external_ref, status FROM cases WHERE partner_id = ? AND external_ref IN (${chunk.map(() => '?').join(', ')})`,
+      )
+      .bind(partnerId, ...chunk)
+      .all<{ id: string; external_ref: string; status: CaseStatus }>();
+    found.push(...results);
+  }
+  return ok(found);
 }
 
 /**

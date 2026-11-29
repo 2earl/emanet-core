@@ -92,6 +92,7 @@ import {
   expireCases,
   getCase,
   redactClosedCasePlaces,
+  casesByRefs,
   listCases,
   partnerByOrg,
   setPartnerStatus,
@@ -149,6 +150,8 @@ import {
   reviewDetail,
   searchVehicles,
   uninvoiced,
+  vehicleCounts,
+  type VehicleState,
   updatePartner,
   vehicleDetail,
 } from './control';
@@ -569,11 +572,19 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
       limit?: number;
       search?: string;
       newest?: boolean;
+      expiringBefore?: number;
     },
   ) {
     const partner = await partnerByOrg(this.env.DB, orgId);
     if (!partner) return fail('not_a_partner');
     return listCases(this.env.DB, partner.id, query);
+  }
+
+  /** The organization's own cases by their references (to confirm or withdraw many at once). */
+  async casesByRefs(orgId: string, refs: string[]) {
+    const partner = await partnerByOrg(this.env.DB, orgId);
+    if (!partner) return fail('not_a_partner');
+    return casesByRefs(this.env.DB, partner.id, Array.isArray(refs) ? refs : []);
   }
 
   async confirmCases(orgId: string, actor: string, caseIds: string[]) {
@@ -1999,14 +2010,19 @@ export class ControlApi extends WorkerEntrypoint<Env> {
    * Vehicles by plate or chassis number (or the latest changed), with every creditor's case. A
    * plate is personal data: who looked one up is recorded, as on the Privacy page.
    */
-  async vehicles(staffId: string, query = '') {
-    const rows = await searchVehicles(this.env.DB, query);
+  async vehicles(staffId: string, query = '', state: VehicleState | null = null) {
+    const rows = await searchVehicles(this.env.DB, query, state);
     if (query.trim()) {
       await auditStatement(this.env.DB, now(), `staff:${staffId}`, 'staff.viewed', 'vehicles', {
         found: rows.length,
       }).run();
     }
     return ok(rows);
+  }
+
+  /** How many vehicles are in custody, waiting for staff, and with agents. */
+  async vehicleCounts() {
+    return ok(await vehicleCounts(this.env.DB));
   }
 
   async vehicle(staffId: string, vehicleId: string) {

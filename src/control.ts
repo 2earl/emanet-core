@@ -358,11 +358,38 @@ const VEHICLE_ROW = `SELECT v.id, v.vin, v.make, v.model, v.year, v.colour, v.cu
  * Vehicles by plate (current or earlier) or chassis number, exact after normalising; with no
  * query, the most recently changed. Staff see every creditor's case; partners never do.
  */
-export async function searchVehicles(db: D1Database, query: string): Promise<VehicleRow[]> {
+export type VehicleState = 'custody' | 'waiting' | 'agents';
+
+/** Which vehicles are in each state, for the list's tabs. */
+const VEHICLE_STATE: Record<VehicleState, string> = {
+  custody: 'v.custody_since IS NOT NULL',
+  waiting: `EXISTS (SELECT 1 FROM cases c WHERE c.vehicle_id = v.id AND c.status = 'pending_identity')`,
+  agents: `v.custody_since IS NULL AND EXISTS (SELECT 1 FROM cases c WHERE c.vehicle_id = v.id AND c.status = 'active')`,
+};
+
+export async function vehicleCounts(db: D1Database): Promise<Record<VehicleState, number>> {
+  const row = await db
+    .prepare(
+      `SELECT ${(Object.keys(VEHICLE_STATE) as VehicleState[])
+        .map((k) => `(SELECT count(*) FROM vehicles v WHERE ${VEHICLE_STATE[k]}) AS ${k}`)
+        .join(', ')}`,
+    )
+    .first<Record<VehicleState, number>>();
+  return row ?? { custody: 0, waiting: 0, agents: 0 };
+}
+
+export async function searchVehicles(
+  db: D1Database,
+  query: string,
+  state: VehicleState | null = null,
+): Promise<VehicleRow[]> {
   const q = typeof query === 'string' ? query.trim().slice(0, 40) : '';
+  const where = state && state in VEHICLE_STATE ? VEHICLE_STATE[state] : null;
   if (!q) {
     const { results } = await db
-      .prepare(`${VEHICLE_ROW} ORDER BY last_change DESC LIMIT 50`)
+      .prepare(
+        `${VEHICLE_ROW}${where ? ` WHERE ${where}` : ''} ORDER BY last_change DESC LIMIT 100`,
+      )
       .all<VehicleRow>();
     return results;
   }
