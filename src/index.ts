@@ -249,6 +249,7 @@ import {
 import { sendNotices } from './notices';
 import { checkPayoutRule } from './pricing';
 import { provider, providerForStaff, setProvider } from './provider';
+import { serviceStatus, takesNewPeople } from './preview';
 import { fail, now, ok, type Result } from './result';
 import {
   devModeStatus,
@@ -341,7 +342,14 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
 
   /** Someone without an organization asks 2earl to invite their company. */
   async requestInvitation(userId: string, input: InvitationRequestInput) {
+    const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now());
+    if (!takesNewPeople(status)) return fail('preview');
     return requestInvitation(this.env.DB, this.send, this.env.MERKEZ_ORIGIN, userId, input, now());
+  }
+
+  /** Whether Emanet is still a preview (docs/DESIGN.md §23). */
+  async status() {
+    return ok(await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now()));
   }
 
   /** Their latest request and where it stands. */
@@ -801,7 +809,14 @@ export class FieldApi extends WorkerEntrypoint<Env> {
   protected send: Send = mailer(this.env);
 
   async register(agentId: string) {
+    const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now());
+    if (!takesNewPeople(status)) return fail('preview');
     return registerAgent(this.env.DB, agentId, now());
+  }
+
+  /** Whether Emanet is still a preview (docs/DESIGN.md §23). */
+  async status() {
+    return ok(await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now()));
   }
 
   async profile(agentId: string) {
@@ -2350,6 +2365,11 @@ export class PublicApi extends WorkerEntrypoint<Env> {
 
   async company() {
     return ok(await provider(this.env.DB));
+  }
+
+  /** Whether Emanet is still a preview (docs/DESIGN.md §23). */
+  async status() {
+    return ok(await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now()));
   }
 }
 

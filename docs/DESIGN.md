@@ -924,3 +924,22 @@ cases a year) and a message. The request is tied to the login account.
 - **Register of destruction** (`src/destruction.ts`; KVKK destruction by-law art. 7/3): the audit log's destruction events and `erased_files`, read back for a period in Merkez → Privacy → Destruction. Kurumsal reports its own purges (webhook deliveries, CSV uploads) through `PartnerApi.recordDestruction`; counts only.
 - **Processing inventory** (`src/inventory.ts`): activities, people, data categories, purposes, legal grounds, recipients, transfer abroad, retention (read live from the settings) and destruction method, in Turkish, as the base for VERBİS and the retention and destruction policy. Grounds marked with a legal-pack question are drafts.
 - **Breach register** (`src/breaches.ts`, migration 0022; KVKK m.12/5, Board decisions 2019/10 and 2019/271): what happened, data and people, effects, measures, when the Board (72 hours from learning of it; a later notice needs the reason) and the people were told. Every change audited; the cron alerts hourly from 24 hours before the Board's deadline while no notice is recorded.
+
+## 23. Preview until launch (2026-11-30)
+
+Emanet is not yet cleared to serve anyone: there is no Turkish company, and the agreements and
+privacy texts are drafts (`claude/EMANET_LAUNCH_READINESS.md` in the 2earl project). Until it is,
+it is a **preview** (`src/preview.ts`):
+
+- **Live** means the company details are set, the lawyer's and the accountant's sign-offs are on
+  file for the versions in force, a payout rule exists, and `require_signoffs` is on (the same
+  checks as Merkez → Readiness, for partners and agents both). Anything less is a preview.
+- **Every app says so** on every page (`status()` on PublicApi, PartnerApi and FieldApi):
+  emanet.dev, Kurumsal and Saha show a banner that Emanet is a preview, gives no service and takes
+  no applications, and the legal texts are marked as drafts.
+- **Nobody new is taken in.** `FieldApi.register` (an agent's first visit, which starts an
+  application) and `PartnerApi.requestInvitation` refuse with `preview`. A privacy notice that
+  can't name its controller can't be relied on, and an agent's application collects ID documents.
+  People already in (test accounts) are untouched.
+- **Development mode** (§15) lifts the second rule so staff can walk a test agent or company
+  through; the banner stays.
