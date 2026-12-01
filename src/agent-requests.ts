@@ -8,7 +8,7 @@
  * can change their details; it can't be sent again, and nobody can be activated, until every
  * request is settled.
  */
-import { auditStatement } from './audit';
+import { auditIfChanged, auditStatement } from './audit';
 import { fail, newId, ok, type Result } from './result';
 import { ALL_DOCUMENT_KINDS, type DocumentKind } from './vetting';
 
@@ -180,7 +180,7 @@ export async function answerRequest(
          WHERE id = ? AND agent_id = ? AND status = 'open'`,
       )
       .bind(words || null, at, requestId, agentId),
-    auditStatement(db, at, `agent:${agentId}`, 'agent.request_answered', `agent:${agentId}`, {
+    auditIfChanged(db, at, `agent:${agentId}`, 'agent.request_answered', `agent:${agentId}`, {
       request: requestId,
     }),
   ]);
@@ -211,7 +211,7 @@ export async function settleRequest(
          WHERE id = ? AND status IN ('open', 'answered')`,
       )
       .bind(status, staffId, at, requestId),
-    auditStatement(
+    auditIfChanged(
       db,
       at,
       `staff:${staffId}`,
@@ -250,7 +250,7 @@ export async function askAgain(
          WHERE id = ? AND status = 'answered'`,
       )
       .bind(words, at + Math.max(1, days) * 86_400, requestId),
-    auditStatement(db, at, `staff:${staffId}`, 'agent.asked_again', `agent:${request.agent_id}`, {
+    auditIfChanged(db, at, `staff:${staffId}`, 'agent.asked_again', `agent:${request.agent_id}`, {
       request: requestId,
     }),
   ]);

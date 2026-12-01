@@ -24,7 +24,7 @@ import {
 import { mailRoutes, setMailRoute } from './mail-routes';
 import { PROVINCES, normalisePlaces, unmatchedPlaces } from './places';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { auditStatement } from './audit';
+import { auditIfChanged, auditStatement } from './audit';
 import { open } from './pii';
 import { reviewPack } from './review-pack';
 import { mailFailures, mailProblem, purgeMailFailures } from './mail';
@@ -1216,7 +1216,7 @@ export class ControlApi extends WorkerEntrypoint<Env> {
         at,
         partnerId,
       ),
-      auditStatement(
+      auditIfChanged(
         this.env.DB,
         at,
         `staff:${staffId}`,

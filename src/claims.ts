@@ -10,7 +10,7 @@
  * nobody can hold a vehicle forever by re-claiming it.
  */
 import { accountDeleted } from './deleted-accounts';
-import { auditStatement } from './audit';
+import { auditIfChanged, auditStatement } from './audit';
 import { fieldsFor, visibleAttributes } from './fields';
 import { openAttributes } from './pii';
 import { payoutFor, type PayoutRule } from './pricing';
@@ -34,7 +34,7 @@ export async function registerAgent(
          ON CONFLICT (user_id) DO NOTHING`,
       )
       .bind(userId, at, at),
-    auditStatement(db, at, `agent:${userId}`, 'agent.applied', `agent:${userId}`),
+    auditIfChanged(db, at, `agent:${userId}`, 'agent.applied', `agent:${userId}`),
   ]);
   return ok(null);
 }
@@ -114,19 +114,22 @@ export async function setAgentStatus(
     db
       .prepare('UPDATE agents SET status = ?, updated_at = ? WHERE user_id = ? AND status = ?')
       .bind(status, at, agentId, current.status),
-    auditStatement(db, at, `staff:${staffId}`, `agent.${status}`, `agent:${agentId}`, {
+    auditIfChanged(db, at, `staff:${staffId}`, `agent.${status}`, `agent:${agentId}`, {
       reason: cause,
       from: current.status,
     }),
   ];
   if (status === 'suspended' || status === 'banned') {
+    // Only if this change went through: a lost race must not end the claims of an agent someone
+    // else has meanwhile reinstated.
     statements.push(
       db
         .prepare(
           `UPDATE claims SET closed_at = ?, close_reason = 'revoked'
-           WHERE agent_id = ? AND closed_at IS NULL`,
+           WHERE agent_id = ? AND closed_at IS NULL
+             AND EXISTS (SELECT 1 FROM agents WHERE user_id = ? AND status = ? AND updated_at = ?)`,
         )
-        .bind(at, agentId),
+        .bind(at, agentId, agentId, status, at),
       orphanReviewsStatement(db, at),
     );
   }
@@ -154,7 +157,7 @@ export async function returnApplication(
          WHERE user_id = ? AND status = 'kyc_pending'`,
       )
       .bind(note, at, agentId),
-    auditStatement(db, at, `staff:${staffId}`, 'agent.returned', `agent:${agentId}`, {
+    auditIfChanged(db, at, `staff:${staffId}`, 'agent.returned', `agent:${agentId}`, {
       reason: note,
     }),
   ]);

@@ -16,7 +16,7 @@
  * The file of a criminal record is never archived: it is special-category data held on consent,
  * and a request to erase withdraws that consent.
  */
-import { auditStatement } from './audit';
+import { auditIfChanged, auditStatement } from './audit';
 import { orphanReviewsStatement } from './claims';
 import { isHeld } from './holds';
 import { keyedHash, open, openBytes, seal, sealBytes } from './pii';
@@ -121,7 +121,7 @@ export async function withdrawErasure(
          WHERE id = ? AND status = 'open'`,
       )
       .bind(`agent:${agentId}`, at, current.id),
-    auditStatement(
+    auditIfChanged(
       db,
       at,
       `agent:${agentId}`,
@@ -409,7 +409,7 @@ export async function refuseErasure(
          WHERE id = ? AND status = 'open'`,
       )
       .bind(why, staffId, at, requestId),
-    auditStatement(db, at, `staff:${staffId}`, 'privacy.request_refused', `privacy:${requestId}`),
+    auditIfChanged(db, at, `staff:${staffId}`, 'privacy.request_refused', `privacy:${requestId}`),
   ]);
   return results[0]?.meta.changes === 1
     ? ok({ agent_id: request.subject_ref, reason: why })

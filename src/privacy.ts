@@ -19,7 +19,7 @@
  * period for commercial records ends; documents of a company that never became a partner after
  * 90 days.
  */
-import { auditStatement } from './audit';
+import { auditIfChanged, auditStatement } from './audit';
 import { CLAIM_HELD, FILE_HELD } from './holds';
 import { normalizePlate, normalizeVin } from './normalize';
 import { fail, newId, ok, type Result } from './result';
@@ -537,7 +537,7 @@ export async function closeRequest(
          WHERE id = ? AND status = 'open'`,
       )
       .bind(input.status, outcome, staffId, at, requestId),
-    auditStatement(
+    auditIfChanged(
       db,
       at,
       `staff:${staffId}`,

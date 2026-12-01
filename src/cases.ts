@@ -7,7 +7,7 @@
  *   creditor already pursues gets the same answer as for a vehicle nobody pursues: telling it
  *   otherwise would disclose someone's debt (Banking Law 73).
  */
-import { auditStatement, auditStatementIf, outboxStatement } from './audit';
+import { auditIfChanged, auditStatement, auditStatementIf, outboxStatement } from './audit';
 import { readSettings } from './settings';
 import { orphanReviewsStatement } from './claims';
 import { fieldsFor, validateAttributes, visibleAttributes } from './fields';
@@ -137,7 +137,7 @@ export async function setPartnerStatus(
     db
       .prepare('UPDATE partners SET status = ?, updated_at = ? WHERE id = ?')
       .bind(status, at, partnerId),
-    auditStatement(db, at, `staff:${staffId}`, `partner.${status}`, `partner:${partnerId}`),
+    auditIfChanged(db, at, `staff:${staffId}`, `partner.${status}`, `partner:${partnerId}`),
   ]);
   return result[0]?.meta.changes === 1 ? ok(null) : fail('not_found');
 }

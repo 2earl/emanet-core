@@ -38,6 +38,23 @@ export function auditStatementIf(
     .bind(newId(), at, actor, action, subject, JSON.stringify(detail), ...binds);
 }
 
+/**
+ * An audit row written only if the statement just before it in the batch changed a row. Batch it
+ * immediately after a change guarded by its own WHERE (or an `ON CONFLICT DO NOTHING` insert):
+ * a refused, lost or repeated change then leaves no record of happening. `changes()` counts the
+ * most recent INSERT, UPDATE or DELETE on the batch's connection, so nothing may come between.
+ */
+export function auditIfChanged(
+  db: D1Database,
+  at: number,
+  actor: string,
+  action: string,
+  subject: string,
+  detail: Record<string, unknown> = {},
+): D1PreparedStatement {
+  return auditStatementIf(db, at, actor, action, subject, detail, 'changes() > 0');
+}
+
 /** An event for a partner's webhooks and polling, batched with the change it reports. */
 export function outboxStatement(
   db: D1Database,
