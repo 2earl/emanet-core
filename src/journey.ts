@@ -12,7 +12,7 @@
  * checking your documents" and staff's "verify the documents" can never disagree. Anything staff
  * ask for sends the application back to step 4 until it is answered and sent again.
  */
-import { auditStatement } from './audit';
+import { auditIfChanged } from './audit';
 import { callReplyMail, type Send } from './mail';
 import type { AgentStatus } from './claims';
 import { fail, ok, type Result } from './result';
@@ -303,7 +303,7 @@ export async function bookCall(
          WHERE user_id = ? AND status = 'kyc_pending'`,
       )
       .bind(callAt, staffId, at, at, agentId),
-    auditStatement(db, at, `staff:${staffId}`, 'agent.call_booked', `agent:${agentId}`, {
+    auditIfChanged(db, at, `staff:${staffId}`, 'agent.call_booked', `agent:${agentId}`, {
       call_at: callAt,
     }),
   ]);
@@ -337,7 +337,7 @@ export async function answerCall(
          WHERE user_id = ? AND status = 'kyc_pending' AND call_at = ?`,
       )
       .bind(reply, reply === 'another_time' ? words : null, at, at, agentId, journey.call.at),
-    auditStatement(db, at, `agent:${agentId}`, 'agent.call_answered', `agent:${agentId}`, {
+    auditIfChanged(db, at, `agent:${agentId}`, 'agent.call_answered', `agent:${agentId}`, {
       reply,
     }),
   ]);

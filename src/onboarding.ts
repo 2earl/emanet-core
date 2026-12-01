@@ -12,7 +12,7 @@
  */
 import { companyJourneyOf, type CompanyJourney } from './company-journey';
 import { accountDeleted } from './deleted-accounts';
-import { auditStatement, auditStatementIf } from './audit';
+import { auditIfChanged, auditStatement, auditStatementIf } from './audit';
 import { partnerByOrg, type PartnerKind } from './cases';
 import {
   renderContract,
@@ -475,7 +475,7 @@ export async function cancel(
            updated_at = ? WHERE id = ? AND status IN ('invited', 'in_progress', 'signed', 'expired')`,
       )
       .bind(staffId, at, why, at, id),
-    auditStatement(db, at, `staff:${staffId}`, 'onboarding.cancelled', `onboarding:${id}`),
+    auditIfChanged(db, at, `staff:${staffId}`, 'onboarding.cancelled', `onboarding:${id}`),
   ]);
   return result[0]?.meta.changes === 1 ? ok(null) : fail('not_open');
 }
@@ -499,7 +499,7 @@ export async function reject(
            updated_at = ? WHERE id = ? AND status IN ('in_progress', 'signed')`,
       )
       .bind(staffId, at, why, at, id),
-    auditStatement(db, at, `staff:${staffId}`, 'onboarding.rejected', `onboarding:${id}`),
+    auditIfChanged(db, at, `staff:${staffId}`, 'onboarding.rejected', `onboarding:${id}`),
   ]);
   if (result[0]?.meta.changes !== 1) return fail('not_open', row.status);
   const company = row.details ? (JSON.parse(row.details) as Details).legalName : row.company;
@@ -534,7 +534,7 @@ export async function reopen(
          WHERE id = ? AND status = 'signed'`,
       )
       .bind(why, at + 7 * 24 * 3600, at, id),
-    auditStatement(db, at, `staff:${staffId}`, 'onboarding.returned', `onboarding:${id}`, {
+    auditIfChanged(db, at, `staff:${staffId}`, 'onboarding.returned', `onboarding:${id}`, {
       previous_sha256: row.contract_sha256,
     }),
   ]);
@@ -724,7 +724,7 @@ export async function claim(
          WHERE id = ? AND claimed_by IS NULL AND status = 'invited'`,
       )
       .bind(userId, at, at, i.id),
-    auditStatement(db, at, `user:${userId}`, 'onboarding.claimed', `onboarding:${i.id}`),
+    auditIfChanged(db, at, `user:${userId}`, 'onboarding.claimed', `onboarding:${i.id}`),
   ]);
   return result[0]?.meta.changes === 1 ? ok({ id: i.id }) : fail('claimed_by_another');
 }

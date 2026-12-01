@@ -4,7 +4,7 @@
  * case back from agents (a missing VIN, a plate on another vehicle, a plate change, a vehicle
  * already in custody), and the vehicles themselves with every creditor's case on them.
  */
-import { auditStatement, outboxStatement } from './audit';
+import { auditIfChanged, auditStatement, auditStatementIf, outboxStatement } from './audit';
 import { custodyReview, reviewStatement } from './cases';
 import { JOURNEY_COLUMNS, withJourney, type JourneyRow } from './journey';
 import { normalizePlate, normalizeVin } from './normalize';
@@ -551,10 +551,17 @@ export async function releaseCustody(
            AND subject_id IN (SELECT id FROM cases WHERE vehicle_id = ?)`,
       )
       .bind(staffId, at, vehicleId),
-    auditStatement(db, at, `staff:${staffId}`, 'vehicle.left_custody', `vehicle:${vehicleId}`, {
-      reason: why,
-      custody_since: vehicle.custody_since,
-    }),
+    auditStatementIf(
+      db,
+      at,
+      `staff:${staffId}`,
+      'vehicle.left_custody',
+      `vehicle:${vehicleId}`,
+      { reason: why, custody_since: vehicle.custody_since },
+      'EXISTS (SELECT 1 FROM vehicles WHERE id = ? AND custody_since IS NULL AND updated_at = ?)',
+      vehicleId,
+      at,
+    ),
   ]);
   if (results[0]?.meta.changes !== 1) return fail('conflict_retry');
   return ok({ cases: results[1]?.meta.changes ?? 0 });
@@ -800,7 +807,7 @@ export async function updatePartner(
         at,
         partnerId,
       ),
-    auditStatement(db, at, `staff:${staffId}`, 'partner.updated', `partner:${partnerId}`, {
+    auditIfChanged(db, at, `staff:${staffId}`, 'partner.updated', `partner:${partnerId}`, {
       ...(tenths === undefined ? {} : { kdv_withholding_tenths: tenths }),
     }),
   ]);
@@ -820,7 +827,7 @@ export async function deprecateField(
         'UPDATE field_definitions SET deprecated_at = ? WHERE id = ? AND deprecated_at IS NULL',
       )
       .bind(at, fieldId),
-    auditStatement(db, at, `staff:${staffId}`, 'field.deprecated', `field:${fieldId}`),
+    auditIfChanged(db, at, `staff:${staffId}`, 'field.deprecated', `field:${fieldId}`),
   ]);
   return result[0]?.meta.changes === 1 ? ok(null) : fail('not_found');
 }
@@ -844,7 +851,7 @@ export async function verifyAgentIban(
          WHERE user_id = ? AND iban = ? AND iban IS NOT NULL`,
       )
       .bind(at, at, agentId, iban),
-    auditStatement(db, at, `staff:${staffId}`, 'agent.iban_verified', `agent:${agentId}`),
+    auditIfChanged(db, at, `staff:${staffId}`, 'agent.iban_verified', `agent:${agentId}`),
   ]);
   return results[0]?.meta.changes === 1 ? ok(null) : fail('iban_changed');
 }

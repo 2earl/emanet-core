@@ -8,7 +8,7 @@
  * What the record says is never written down.
  */
 import { agreementDigest, AGREEMENT_VERSION } from './agent-agreement';
-import { auditStatement } from './audit';
+import { auditStatement, auditStatementIf } from './audit';
 import { fail, newId, ok, type Result } from './result';
 
 /** The two every applicant gives. */
@@ -319,10 +319,19 @@ export async function decideDocument(
                 .bind(staffId, at, doc.request_id),
         ]
       : []),
-    auditStatement(db, at, `staff:${staffId}`, 'agent.document_decided', `agent:${doc.agent_id}`, {
-      kind: doc.kind,
+    auditStatementIf(
+      db,
+      at,
+      `staff:${staffId}`,
+      'agent.document_decided',
+      `agent:${doc.agent_id}`,
+      { kind: doc.kind, outcome },
+      'EXISTS (SELECT 1 FROM agent_documents WHERE id = ? AND decided_by = ? AND decided_at = ? AND outcome = ?)',
+      documentId,
+      staffId,
+      at,
       outcome,
-    }),
+    ),
   ]);
   if (results[0]?.meta.changes !== 1) return fail('conflict_retry');
   return ok({
