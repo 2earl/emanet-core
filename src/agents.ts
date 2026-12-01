@@ -57,8 +57,10 @@ export interface AgentProfile {
   /** What staff asked the applicant to correct, while the application is back with them. */
   review_note: string | null;
   address: string | null;
-  /** The person's data was erased: nothing can be done with this account. */
+  /** The person's data was erased: nothing can be done with this account until re-registered. */
   erased: boolean;
+  /** True when the agent was erased on request (not banned) and may register again. */
+  can_reregister: boolean;
   /** Things staff asked for that the agent hasn't answered yet. */
   requests_open: number;
 }
@@ -68,7 +70,7 @@ export async function agentProfile(db: D1Database, agentId: string): Promise<Res
     .prepare(
       `SELECT status, legal_name, city, phone, iban, iban_verified_at, tax_profile, tax_regime, vkn,
          terms_version, submitted_at, strikes, email, email_verified_at, tckn_hash, birth_year,
-         review_note, address, erased_at,
+         review_note, address, erased_at, banned_at,
          (SELECT count(*) FROM agent_requests r WHERE r.agent_id = a.user_id AND r.status = 'open') AS requests_open,
          (SELECT count(*) FROM claims WHERE agent_id = a.user_id AND closed_at IS NULL) AS open_claims
        FROM agents a WHERE user_id = ?`,
@@ -95,6 +97,7 @@ export async function agentProfile(db: D1Database, agentId: string): Promise<Res
       review_note: string | null;
       address: string | null;
       erased_at: number | null;
+      banned_at: number | null;
       requests_open: number;
     }>();
   if (!row) return fail('not_found');
@@ -120,6 +123,7 @@ export async function agentProfile(db: D1Database, agentId: string): Promise<Res
     address: row.address,
     open_claims: row.open_claims,
     erased: row.erased_at !== null,
+    can_reregister: row.erased_at !== null && row.banned_at === null,
     requests_open: row.requests_open,
   });
 }

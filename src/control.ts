@@ -93,6 +93,8 @@ export async function listAgents(db: D1Database, status: string | null): Promise
          CASE WHEN a.email_verified_at IS NOT NULL THEN a.email END AS email,
          a.tckn_hash IS NOT NULL AS id_given,
          a.iban_verified_at IS NOT NULL AS iban_verified, a.erased_at,
+         a.banned_at IS NOT NULL AS banned,
+         (SELECT count(*) FROM erasure_archive ea WHERE ea.subject_kind = 'agent' AND ea.subject_ref = a.user_id) AS previous_erasures,
          (SELECT count(*) FROM agent_requests r WHERE r.agent_id = a.user_id AND r.status = 'open') AS requests_open,
          (SELECT count(*) FROM agent_requests r WHERE r.agent_id = a.user_id AND r.status = 'answered') AS requests_answered,
          (SELECT count(*) FROM claims c WHERE c.agent_id = a.user_id AND c.closed_at IS NULL) AS open_claims,
