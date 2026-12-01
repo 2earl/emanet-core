@@ -112,8 +112,14 @@ export async function setAgentStatus(
   }
   const statements = [
     db
-      .prepare('UPDATE agents SET status = ?, updated_at = ? WHERE user_id = ? AND status = ?')
-      .bind(status, at, agentId, current.status),
+      .prepare(
+        `UPDATE agents
+         SET status = ?,
+             banned_at = CASE WHEN ? = 'banned' THEN COALESCE(banned_at, ?) ELSE NULL END,
+             updated_at = ?
+         WHERE user_id = ? AND status = ?`,
+      )
+      .bind(status, status, at, at, agentId, current.status),
     auditIfChanged(db, at, `staff:${staffId}`, `agent.${status}`, `agent:${agentId}`, {
       reason: cause,
       from: current.status,
@@ -134,6 +140,65 @@ export async function setAgentStatus(
     );
   }
   const results = await db.batch(statements);
+  return results[0]?.meta.changes === 1 ? ok(null) : fail('conflict_retry');
+}
+
+/**
+ * Lets an agent whose personal data was erased (and who was not banned for cause) start a fresh
+ * application with their 2earl account. Keeps `strikes` and historical tax/archive records intact.
+ */
+export async function reregisterAgent(
+  db: D1Database,
+  userId: string,
+  at: number,
+): Promise<Result<null>> {
+  if (await accountDeleted(db, userId)) return fail('account_deleted');
+  const current = await db
+    .prepare('SELECT erased_at, banned_at FROM agents WHERE user_id = ?')
+    .bind(userId)
+    .first<{ erased_at: number | null; banned_at: number | null }>();
+  if (!current) return fail('not_found');
+  if (current.erased_at === null) return fail('not_erased');
+  if (current.banned_at !== null) return fail('agent_banned');
+  const results = await db.batch([
+    db
+      .prepare(
+        `UPDATE agents SET
+           status = 'applied',
+           erased_at = NULL,
+           legal_name = NULL,
+           tckn_hash = NULL,
+           tckn_enc = NULL,
+           city = NULL,
+           iban = NULL,
+           iban_verified_at = NULL,
+           tax_profile = 'individual',
+           tax_regime = NULL,
+           vkn = NULL,
+           phone = NULL,
+           phone_verified_at = NULL,
+           email = NULL,
+           email_verified_at = NULL,
+           birth_year = NULL,
+           address = NULL,
+           review_note = NULL,
+           terms_version = NULL,
+           terms_accepted_at = NULL,
+           submitted_at = NULL,
+           call_at = NULL,
+           call_booked_by = NULL,
+           call_booked_at = NULL,
+           call_reply = NULL,
+           call_reply_note = NULL,
+           call_replied_at = NULL,
+           call_reminded_at = NULL,
+           call_nudged_at = NULL,
+           updated_at = ?
+         WHERE user_id = ? AND erased_at IS NOT NULL AND banned_at IS NULL`,
+      )
+      .bind(at, userId),
+    auditIfChanged(db, at, `agent:${userId}`, 'agent.reregistered', `agent:${userId}`),
+  ]);
   return results[0]?.meta.changes === 1 ? ok(null) : fail('conflict_retry');
 }
 

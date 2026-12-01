@@ -592,4 +592,58 @@ describe('reminding an agent before the time limit', () => {
     await remindRequests(db(), send, T0 + 12 * DAY);
     expect(told).not.toContain(id);
   });
+
+  it('lets a voluntary-erasure agent register again while keeping banned agents and login-deleted accounts out', async () => {
+    const { reregisterAgent, setAgentStatus } = await import('../src/claims');
+    const { deleteUser } = await import('../src/account-events');
+    const { id } = await applicant();
+    await db().prepare('UPDATE agents SET strikes = 2 WHERE user_id = ?').bind(id).run();
+
+    unwrap(await eraseAgent(db(), 'staff:admin-1', id, { reason: 'İlgili kişi talebi' }, T0 + 10));
+    expect(unwrap(await agentProfile(db(), id))).toMatchObject({
+      erased: true,
+      can_reregister: true,
+    });
+
+    unwrap(await reregisterAgent(db(), id, T0 + 20));
+    const reset = unwrap(await agentProfile(db(), id));
+    expect(reset).toMatchObject({
+      status: 'applied',
+      erased: false,
+      can_reregister: false,
+      strikes: 2,
+      legal_name: null,
+      id_given: false,
+      terms_version: null,
+    });
+    // The sealed archive of the previous erasure stays intact.
+    const archives = await db()
+      .prepare(
+        "SELECT count(*) AS n FROM erasure_archive WHERE subject_kind = 'agent' AND subject_ref = ?",
+      )
+      .bind(id)
+      .first<{ n: number }>();
+    expect(archives?.n).toBe(1);
+
+    // An agent banned for cause cannot bypass the ban by asking for erasure.
+    const bad = await activeAgent();
+    unwrap(await setAgentStatus(db(), bad, 'banned', 'staff-1', 'Sahte belge', T0 + 30));
+    unwrap(await eraseAgent(db(), 'staff:admin-1', bad, { reason: 'KVKK talebi' }, T0 + 40));
+    expect(unwrap(await agentProfile(db(), bad))).toMatchObject({
+      erased: true,
+      can_reregister: false,
+    });
+    expect(await reregisterAgent(db(), bad, T0 + 50)).toMatchObject({
+      ok: false,
+      error: 'agent_banned',
+    });
+
+    // An account deleted at login stays blocked.
+    const deleted = await activeAgent();
+    await deleteUser(db(), deleted, T0 + 60);
+    expect(await reregisterAgent(db(), deleted, T0 + 70)).toMatchObject({
+      ok: false,
+      error: 'account_deleted',
+    });
+  });
 });

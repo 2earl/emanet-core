@@ -127,6 +127,7 @@ import {
   listHunts,
   recordSighting,
   registerAgent,
+  reregisterAgent,
   releaseClaim,
   setAgentStatus,
   type AgentStatus,
@@ -812,6 +813,13 @@ export class FieldApi extends WorkerEntrypoint<Env> {
     const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now());
     if (!takesNewPeople(status)) return fail('preview');
     return registerAgent(this.env.DB, agentId, now());
+  }
+
+  /** Lets an erased (non-banned) agent start a fresh application with their 2earl account. */
+  async reregister(agentId: string) {
+    const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now());
+    if (!takesNewPeople(status)) return fail('preview');
+    return reregisterAgent(this.env.DB, agentId, now());
   }
 
   /** Whether Emanet is still a preview (docs/DESIGN.md §23). */
