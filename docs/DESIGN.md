@@ -943,3 +943,9 @@ it is a **preview** (`src/preview.ts`):
   People already in (test accounts) are untouched.
 - **Development mode** (§15) lifts the second rule so staff can walk a test agent or company
   through; the banner stays.
+- **2earl staff test with their own accounts** at any time (owner 2026-12-05): Saha reads the
+  person's staff role from login (`StaffDirectory`) and passes `{ asStaff: true }` to
+  `FieldApi.register` / `reregister`, which then accept in a preview too; each such application is
+  in the audit log as `agent.preview_staff_application`. `FieldApi.takesApplications` tells Saha
+  whether to offer "Register again" at all, so an erased agent is never shown a button that can
+  only refuse.

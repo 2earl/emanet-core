@@ -67,6 +67,20 @@ describe('preview', () => {
     expect(row).toBeNull();
   });
 
+  it('lets 2earl staff apply with their own accounts during a preview, and records it', async () => {
+    const user = crypto.randomUUID();
+    expect(unwrap(await field().takesApplications())).toBe(false);
+    expect(unwrap(await field().takesApplications({ asStaff: true }))).toBe(true);
+    expect(await field().register(user, { asStaff: true })).toEqual({ ok: true, value: null });
+    const logged = await db()
+      .prepare(
+        "SELECT detail FROM audit_events WHERE action = 'agent.preview_staff_application' AND subject = ?",
+      )
+      .bind(`agent:${user}`)
+      .first<{ detail: string }>();
+    expect(JSON.parse(logged?.detail ?? '{}')).toEqual({ how: 'registered' });
+  });
+
   it('lets staff test with new people in development mode', async () => {
     unwrap(await control().setDevMode('staff-1', true));
     expect(unwrap(await field().status())).toMatchObject({ preview: true, testing: true });
