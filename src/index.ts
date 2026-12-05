@@ -809,17 +809,47 @@ export class FieldApi extends WorkerEntrypoint<Env> {
   /** Tests replace this; everything else sends through the MAILER binding. */
   protected send: Send = mailer(this.env);
 
-  async register(agentId: string) {
-    const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now());
-    if (!takesNewPeople(status)) return fail('preview');
-    return registerAgent(this.env.DB, agentId, now());
+  /**
+   * Starts an application. In a preview nobody new may start (docs/DESIGN.md §23), except while
+   * Merkez's testing switch is on, and except 2earl staff (`asStaff`: Saha read the person's staff
+   * role from login), who test the whole journey with their own accounts at any time.
+   */
+  async register(agentId: string, options: { asStaff?: boolean } = {}) {
+    const at = now();
+    const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), at);
+    const staffInPreview = !takesNewPeople(status) && options.asStaff === true;
+    if (!takesNewPeople(status) && !staffInPreview) return fail('preview');
+    const result = await registerAgent(this.env.DB, agentId, at);
+    if (result.ok && staffInPreview) await this.previewStaffAudit(at, agentId, 'registered');
+    return result;
   }
 
   /** Lets an erased (non-banned) agent start a fresh application with their 2earl account. */
-  async reregister(agentId: string) {
+  async reregister(agentId: string, options: { asStaff?: boolean } = {}) {
+    const at = now();
+    const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), at);
+    const staffInPreview = !takesNewPeople(status) && options.asStaff === true;
+    if (!takesNewPeople(status) && !staffInPreview) return fail('preview');
+    const result = await reregisterAgent(this.env.DB, agentId, at);
+    if (result.ok && staffInPreview) await this.previewStaffAudit(at, agentId, 'reregistered');
+    return result;
+  }
+
+  /** Whether `register`/`reregister` would take this person now (Saha's "Register again"). */
+  async takesApplications(options: { asStaff?: boolean } = {}) {
     const status = await serviceStatus(this.env.DB, Boolean(this.env.PII_KEY), now());
-    if (!takesNewPeople(status)) return fail('preview');
-    return reregisterAgent(this.env.DB, agentId, now());
+    return ok(takesNewPeople(status) || options.asStaff === true);
+  }
+
+  private async previewStaffAudit(at: number, agentId: string, how: string): Promise<void> {
+    await auditStatement(
+      this.env.DB,
+      at,
+      `agent:${agentId}`,
+      'agent.preview_staff_application',
+      `agent:${agentId}`,
+      { how },
+    ).run();
   }
 
   /** Whether Emanet is still a preview (docs/DESIGN.md §23). */
