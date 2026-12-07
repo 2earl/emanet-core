@@ -505,6 +505,32 @@ describe('from delivery to payout', () => {
     expect(b.id).toBeTruthy();
   });
 
+  it('applies no tevkifat when the invoice is within the year’s limit (KDV GUT I/C-2.1.3.4.1)', async () => {
+    const { b, agent, claim } = await deliveredScenario();
+    await db()
+      .prepare('UPDATE partners SET kdv_withholding_tenths = 5 WHERE id = ?')
+      .bind(b.id)
+      .run();
+    // 15,000 TL + VAT = 18,000 TL: within a 20,000 TL limit.
+    await db()
+      .prepare(
+        "INSERT INTO settings (key, value, updated_by, updated_at) VALUES ('kdv_withholding_min_kurus', '2000000', 'staff-1', 0)",
+      )
+      .run();
+    await addCustodyEvidence(agent, claim.id);
+    unwrap(await confirmDelivery(db(), 'staff-3', claim.id, T0 + 4 * HOUR));
+    const before = await balanceOf('391');
+    const invoice = unwrap(await issueInvoice(db(), 'staff-1', b.id, T0 + DAYS(1)));
+    await db().prepare("DELETE FROM settings WHERE key = 'kdv_withholding_min_kurus'").run();
+    expect(invoice).toMatchObject({
+      kdv_kurus: 300_000,
+      kdv_withholding_tenths: 0,
+      kdv_withheld_kurus: 0,
+      total_kurus: 1_800_000,
+    });
+    expect((await balanceOf('391')) - before).toBe(-300_000);
+  });
+
   it('lets a bank withhold half the VAT on our invoice', async () => {
     const { b, agent, claim } = await deliveredScenario();
     await db()
