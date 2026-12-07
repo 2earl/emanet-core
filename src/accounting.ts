@@ -8,7 +8,7 @@
 import { auditStatement } from './audit';
 import { open } from './pii';
 import { fail, ok, type Result } from './result';
-import { muhtasarDue } from './tax';
+import { kdvDue, kdvWithholdingCode, muhtasarDue } from './tax';
 
 const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const TR_OFFSET = 3 * 3600;
@@ -43,6 +43,8 @@ export interface AccountingMonth {
     /** KDV tevkifatı: the buyer's share of the VAT, paid by the buyer itself (KDV-2 on its side). */
     kdv_withholding_tenths: number;
     kdv_withheld_kurus: number;
+    /** GİB's tevkifat code for the e-invoice (616, diğer hizmetler), or null without tevkifat. */
+    kdv_withholding_code: string | null;
     total_kurus: number;
     status: string;
     cases: number;
@@ -119,6 +121,8 @@ export interface AccountingMonth {
   };
   /** The VAT return's inputs: sales VAT, the part banks withheld, and VAT on agents' documents. */
   kdv: {
+    /** When the KDV-1 return for the month is due (28th of next month, next working day). */
+    due: string;
     sales_base_kurus: number;
     sales_kdv_kurus: number;
     withheld_by_buyers_kurus: number;
@@ -126,6 +130,12 @@ export interface AccountingMonth {
     sales_kdv_due_kurus: number;
     /** VAT on agents' e-Fatura and e-SMM entered in the month (191). */
     purchase_kdv_kurus: number;
+    /**
+     * This month alone: VAT to pay (sales VAT we owe − deductible VAT), or the excess carried to the
+     * next month. VAT carried in from earlier months is the accountant's, from the last return.
+     */
+    payable_kurus: number;
+    carried_forward_kurus: number;
   };
   /** Payouts, from any month, waiting for the agent's own e-Fatura or e-SMM: they can't be paid. */
   documents_missing: {
@@ -228,7 +238,13 @@ export async function accountingMonth(
     }
     paid.push({ ...rest, tckn });
   }
-  const inv = (invoices?.results ?? []) as AccountingMonth['invoices'];
+  const inv = (
+    (invoices?.results ?? []) as Omit<AccountingMonth['invoices'][number], 'kdv_withholding_code'>[]
+  ).map((i) => ({
+    ...i,
+    kdv_withholding_code:
+      i.kdv_withheld_kurus > 0 ? kdvWithholdingCode(i.kdv_withholding_tenths) : null,
+  }));
   const rec = (receipts?.results ?? []) as AccountingMonth['receipts'];
   const lines = (journal?.results ?? []) as AccountingMonth['journal'];
   const live = inv.filter((i) => i.status !== 'cancelled');
@@ -264,6 +280,11 @@ export async function accountingMonth(
     if (missing.length > 0)
       incomplete.set(p.agent_id, { agent_id: p.agent_id, name: p.name, missing });
   }
+  const salesKdvDue = sum(live, (i) => i.kdv_kurus - i.kdv_withheld_kurus);
+  const purchaseKdv = sum(
+    lines.filter((l) => l.account_code === '191'),
+    (l) => l.debit_kurus - l.credit_kurus,
+  );
   // Opening ID numbers is itself recorded: who took which month.
   await auditStatement(db, at, `staff:${staffId}`, 'accounting.month_read', `month:${month}`, {
     payouts: paid.length,
@@ -291,14 +312,14 @@ export async function accountingMonth(
       withheld_kurus: sum(muhtasarRows, (r) => r.withheld_kurus),
     },
     kdv: {
+      due: kdvDue(month),
       sales_base_kurus: sum(live, (i) => i.net_kurus),
       sales_kdv_kurus: sum(live, (i) => i.kdv_kurus),
       withheld_by_buyers_kurus: sum(live, (i) => i.kdv_withheld_kurus),
-      sales_kdv_due_kurus: sum(live, (i) => i.kdv_kurus - i.kdv_withheld_kurus),
-      purchase_kdv_kurus: sum(
-        lines.filter((l) => l.account_code === '191'),
-        (l) => l.debit_kurus - l.credit_kurus,
-      ),
+      sales_kdv_due_kurus: salesKdvDue,
+      purchase_kdv_kurus: purchaseKdv,
+      payable_kurus: Math.max(0, salesKdvDue - purchaseKdv),
+      carried_forward_kurus: Math.max(0, purchaseKdv - salesKdvDue),
     },
     documents_missing: (missing?.results ?? []) as AccountingMonth['documents_missing'],
     withholding: [...profiles.values()],

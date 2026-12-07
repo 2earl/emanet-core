@@ -14,7 +14,7 @@ import { readSettings } from './settings';
 /** The privacy texts and arrangements as a whole: bump when a notice or a transfer changes. */
 export const PRIVACY_VERSION = '2026-11-28';
 /** How money is booked and taxed: bump when a rate's meaning or the document flow changes. */
-export const ACCOUNTING_VERSION = '2026-11-29';
+export const ACCOUNTING_VERSION = '2026-12-07';
 
 export const SIGNOFFS = {
   legal_service_agreement: { by: 'lawyer', version: () => CONTRACT_VERSION },

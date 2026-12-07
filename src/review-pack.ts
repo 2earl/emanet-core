@@ -187,8 +187,8 @@ const ACCOUNTANT_STEPS: PackStep[] = [
     key: 'vat',
     title: { en: 'VAT and KDV tevkifatı', tr: 'KDV ve KDV tevkifatı' },
     what: {
-      en: 'The VAT rate on our invoices and on agents’ documents, and the share each partner withholds (banks 5/10 by default).',
-      tr: 'Faturalarımızdaki ve görevli belgelerindeki KDV oranı, her kurumun uyguladığı tevkifat oranı (bankalarda varsayılan 5/10).',
+      en: 'The VAT rate on our invoices and on agents’ documents, the share each partner withholds (banks 5/10 by default, code 616), and the yearly limit below which no tevkifat applies.',
+      tr: 'Faturalarımızdaki ve görevli belgelerindeki KDV oranı, her kurumun uyguladığı tevkifat oranı (bankalarda varsayılan 5/10, kod 616) ve altında tevkifat uygulanmayan yıllık sınır.',
     },
     href: '/partners',
   },
@@ -196,8 +196,8 @@ const ACCOUNTANT_STEPS: PackStep[] = [
     key: 'journal',
     title: { en: 'Journal and deadlines', tr: 'Yevmiye ve süreler' },
     what: {
-      en: 'The accounts each event books, when the withholding is declared (month of delivery: hesaben ödeme), and the deadlines: invoice within 7 days, withholding return on the 26th.',
-      tr: 'Her olayın hangi hesaplara kaydedildiği, stopajın hangi ay beyan edildiği (teslim ayı: hesaben ödeme) ve süreler: fatura 7 gün içinde, muhtasar ayın 26’sına kadar.',
+      en: 'The accounts each event books, when the withholding is declared (month of delivery: hesaben ödeme), and the deadlines: invoice within 7 days, withholding return on the 26th, VAT return on the 28th.',
+      tr: 'Her olayın hangi hesaplara kaydedildiği, stopajın hangi ay beyan edildiği (teslim ayı: hesaben ödeme) ve süreler: fatura 7 gün içinde, muhtasar ayın 26’sına, KDV beyannamesi 28’ine kadar.',
     },
     href: '/money/accounting',
   },
@@ -251,6 +251,10 @@ const ACCOUNTANT_QUESTIONS: Bi[] = [
   {
     en: 'Which non-bank partner kinds (asset management, leasing, law firms) withhold VAT, and at what share?',
     tr: 'Banka dışı kurum türlerinden (varlık yönetim, finansal kiralama, hukuk bürosu) hangileri KDV tevkifatı yapar, hangi oranda?',
+  },
+  {
+    en: 'KDV tevkifatı limit: we compare each monthly invoice’s total with VAT to the year’s limit (12,000 TL in 2026). Or does the bank’s framework agreement make the whole contract one transaction, so tevkifat applies to every invoice (set the limit to 0)?',
+    tr: 'KDV tevkifatı sınırı: her aylık faturanın KDV dahil toplamını yılın sınırıyla (2026’da 12.000 TL) karşılaştırıyoruz. Yoksa bankayla çerçeve sözleşme tek işlem mi sayılır ve her faturada tevkifat mı uygulanır (sınırı 0 yapın)?',
   },
   {
     en: 'Gider pusulası: a signed paper copy for every payment, or is e-Gider pusulası better for us?',
@@ -358,7 +362,21 @@ export async function reviewPack(
       },
       {
         label: { en: 'Withholding return due', tr: 'Muhtasar beyan ve ödeme' },
-        value: 'İzleyen ayın 26’sı',
+        value: 'İzleyen ayın 26’sı (tatile denk gelirse ilk iş günü, VUK 18)',
+      },
+      {
+        label: { en: 'VAT return due', tr: 'KDV beyan ve ödeme' },
+        value: 'İzleyen ayın 28’i (tatile denk gelirse ilk iş günü, VUK 18)',
+      },
+      {
+        label: {
+          en: 'KDV tevkifatı only above (VAT included, KDV GUT I/C-2.1.3.4.1)',
+          tr: 'KDV tevkifatı yalnızca bu tutarın üstünde (KDV dahil, KDV GUT I/C-2.1.3.4.1)',
+        },
+        value:
+          bp('kdv_withholding_min_kurus') > 0
+            ? `${(bp('kdv_withholding_min_kurus') / 100).toLocaleString('tr-TR')} TL`
+            : 'Sınır yok',
       },
       {
         label: {

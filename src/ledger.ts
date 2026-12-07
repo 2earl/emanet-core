@@ -492,12 +492,15 @@ export async function issueInvoice(
   const net = lines.reduce((sum, line) => sum + line.net, 0);
   const kdv = lines.reduce((sum, line) => sum + line.kdv, 0);
   // A "belirlenmiş alıcı" (a bank) withholds part of the VAT and pays it itself (KDV GUT
-  // I/C-2.1.3.4.1): we invoice the full VAT, collect the rest, and owe only that (391).
+  // I/C-2.1.3.2.13, "diğer hizmetler", code 616): we invoice the full VAT, collect the rest, and
+  // owe only that (391). Not when the total with VAT is within the year's invoice limit
+  // (I/C-2.1.3.4.1, the VUK 232 limit): then the whole VAT is ours to collect and declare.
   const partner = await db
     .prepare('SELECT kdv_withholding_tenths FROM partners WHERE id = ?')
     .bind(partnerId)
     .first<{ kdv_withholding_tenths: number }>();
-  const tenths = partner?.kdv_withholding_tenths ?? 0;
+  const floor = settings.kdv_withholding_min_kurus;
+  const tenths = net + kdv > floor ? (partner?.kdv_withholding_tenths ?? 0) : 0;
   const withheld = Math.round((kdv * tenths) / 10);
   const total = net + kdv - withheld;
   const id = newId();

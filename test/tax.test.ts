@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { E_DOCUMENT_NUMBER, muhtasarDue, regimeFor, TAX_RULES, taxClassOf } from '../src/tax';
+import {
+  E_DOCUMENT_NUMBER,
+  kdvDue,
+  kdvWithholdingCode,
+  muhtasarDue,
+  nextWorkingDay,
+  regimeFor,
+  TAX_RULES,
+  taxClassOf,
+} from '../src/tax';
 
 describe('tax classes', () => {
   it('maps a profile and regime to the document and withholding the law wants', () => {
@@ -20,8 +29,17 @@ describe('tax classes', () => {
   });
 
   it('knows when the withholding return is due and what an e-document number looks like', () => {
-    expect(muhtasarDue('2026-11')).toBe('2026-12-26');
+    // 26 December 2026 is a Saturday: VUK 18 moves the deadline to Monday.
+    expect(muhtasarDue('2026-11')).toBe('2026-12-28');
     expect(muhtasarDue('2026-12')).toBe('2027-01-26');
+    expect(kdvDue('2026-11')).toBe('2026-12-28');
+    // 28 February 2027 is a Sunday.
+    expect(kdvDue('2027-01')).toBe('2027-03-01');
+    // 29 October is Republic Day.
+    expect(nextWorkingDay('2026-10-29')).toBe('2026-10-30');
+    expect(nextWorkingDay('2026-12-30')).toBe('2026-12-30');
+    expect(kdvWithholdingCode(5)).toBe('616');
+    expect(kdvWithholdingCode(0)).toBeNull();
     expect(E_DOCUMENT_NUMBER.test('ABC2026000000123')).toBe(true);
     expect(E_DOCUMENT_NUMBER.test('ABC202600000012')).toBe(false);
   });

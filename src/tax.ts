@@ -98,9 +98,47 @@ export function taxClassOf(profile: TaxProfile, regime: TaxRegime | null): TaxCl
  */
 export const E_DOCUMENT_NUMBER = /^[A-Z0-9]{3}20\d{2}\d{9}$/;
 
-/** The 26th of the month after `month`: when its withholding return (muhtasar) is due. */
-export function muhtasarDue(month: string): string {
+/**
+ * Turkish holidays that fall on a fixed date (2429 sayılı Kanun): a deadline on one of these moves
+ * to the next working day (VUK 18). Religious holidays move each year and are not listed: the
+ * accountant's calendar has them; Merkez says so next to the date.
+ */
+const FIXED_HOLIDAYS = ['01-01', '04-23', '05-01', '05-19', '07-15', '08-30', '10-29'];
+
+/** `day` (YYYY-MM-DD) or, when it is a weekend or a fixed holiday, the next working day (VUK 18). */
+export function nextWorkingDay(day: string): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  for (;;) {
+    const weekday = d.getUTCDay();
+    const iso = d.toISOString().slice(0, 10);
+    if (weekday !== 0 && weekday !== 6 && !FIXED_HOLIDAYS.includes(iso.slice(5))) return iso;
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+}
+
+function nextMonth(month: string): string {
   const [y, m] = month.split('-').map(Number) as [number, number];
-  const next = m === 12 ? `${String(y + 1)}-01` : `${String(y)}-${String(m + 1).padStart(2, '0')}`;
-  return `${next}-26`;
+  return m === 12 ? `${String(y + 1)}-01` : `${String(y)}-${String(m + 1).padStart(2, '0')}`;
+}
+
+/**
+ * When the month's withholding return (muhtasar ve prim hizmet beyannamesi) is due: the 26th of the
+ * next month, moved to the next working day when that is a weekend or a holiday (VUK 18).
+ */
+export function muhtasarDue(month: string): string {
+  return nextWorkingDay(`${nextMonth(month)}-26`);
+}
+
+/** When the month's VAT return (KDV-1) is due: the 28th of the next month (KDV 41), VUK 18 as above. */
+export function kdvDue(month: string): string {
+  return nextWorkingDay(`${nextMonth(month)}-28`);
+}
+
+/**
+ * GİB's code for a KDV tevkifatı on the e-invoice. Our service to a bank falls under "diğer
+ * hizmetler" (KDV GUT I/C-2.1.3.2.13): code 616, 5/10. Another share has no code we know of; the
+ * accountant names it.
+ */
+export function kdvWithholdingCode(tenths: number): string | null {
+  return tenths === 5 ? '616' : null;
 }

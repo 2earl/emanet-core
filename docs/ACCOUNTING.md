@@ -48,10 +48,14 @@ the payout's tax class, fixed when the fee is booked (`src/tax.ts`).
 - **When the withholding is declared.** Crediting the fee to the agent's account (320) at delivery
   is "hesaben ödeme" in GVK 94, so the withholding is declared for the month of delivery, not of
   payment. The month view's withholding return (muhtasar) groups by that month, due on the 26th of
-  the next. This is the conservative reading: never late. Alternative for the accountant: accrue
+  the next; the VAT return (KDV-1) on the 28th. A deadline on a weekend or fixed public holiday moves
+  to the next working day (VUK 18); religious holidays are not in the calendar, check them. This is the conservative reading: never late. Alternative for the accountant: accrue
   to 381 at delivery and move to 320 on payment.
 - **KDV tevkifatı.** Banks are "belirlenmiş alıcılar" (KDV GUT I/C-2.1.3.1/b) and withhold 5/10 of
-  the VAT on services not listed elsewhere (2.1.3.4.1). Each partner has a tevkifat share in tenths
+  the VAT on services not listed elsewhere ("diğer hizmetler", I/C-2.1.3.2.13, e-invoice code 616).
+  No tevkifat when the invoice's total with VAT does not exceed the year's VUK 232 invoice limit
+  (I/C-2.1.3.4.1; 12,000 TL in 2026; setting `kdv_withholding_min_kurus`, update each January).
+  Each partner has a tevkifat share in tenths
   (banks start at 5, others at 0; staff change it on the partner page). The invoice shows the full
   VAT; the partner pays net + VAT − the withheld part, and that part is the buyer's to declare.
   Whether asset management companies (VYŞ) are belirlenmiş alıcılar is for the accountant.
@@ -78,3 +82,5 @@ agents' documents) and payouts waiting for an agent's document. Each is a CSV.
    acceptance enough? Should we move to e-Gider pusulası?
 6. Stamp duty (damga vergisi) on the partner contract and the agent agreement, which carry no fixed
    amount.
+7. KDV tevkifatı limit: per monthly invoice (as built), or is a bank's framework agreement one
+   transaction so tevkifat always applies (set the limit to 0)?

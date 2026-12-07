@@ -76,6 +76,12 @@ export const SETTINGS = {
   kdv_bp: spec('money', 'bp', 2000, 0, 5000),
   /** Days after a delivery by which its invoice must be issued (VUK 231/5: seven). */
   invoice_days: spec('money', 'days', 7, 1, 7),
+  /**
+   * KDV tevkifatı is not applied when an invoice's total with VAT does not exceed this (KDV GUT
+   * I/C-2.1.3.4.1: the invoice limit of VUK 232 for the year; 12,000 TL in 2026). Update it each
+   * January. 0: every invoice to a withholding buyer has tevkifat.
+   */
+  kdv_withholding_min_kurus: spec('money', 'kurus', 1_200_000, 0, 1_000_000_000_00),
   /** Payouts at or above this need a second admin's approval. */
   dual_approval_kurus: spec('money', 'kurus', 2_500_000, 0, 1_000_000_000_00),
   /**
