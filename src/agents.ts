@@ -279,7 +279,8 @@ export async function updateProfile(
     locked &&
     (ibanChanged ||
       input.taxProfile !== profile.tax_profile ||
-      taxRegime !== profile.tax_regime ||
+      // Profiles from before regimes hold none: that counts as their profile's first.
+      taxRegime !== regimeFor(profile.tax_profile, profile.tax_regime) ||
       (input.taxProfile === 'individual' ? null : vkn) !== profile.vkn)
   ) {
     return fail('approval_needed');

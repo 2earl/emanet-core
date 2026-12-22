@@ -139,6 +139,17 @@ describe('changes of IBAN and way of being paid', () => {
     expect((await latestPayoutChange(db(), agent))?.status).toBe('withdrawn');
   });
 
+  it('a profile from before tax regimes is not a change by itself', async () => {
+    const agent = await activeAgent();
+    await db()
+      .prepare(`UPDATE agents SET tax_profile = 'individual', tax_regime = NULL WHERE user_id = ?`)
+      .bind(agent)
+      .run();
+    expect(await requestPayoutChange(db(), agent, same, T0)).toMatchObject({
+      error: 'nothing_changed',
+    });
+  });
+
   it('a new IBAN waits for payouts already ordered to the old one', async () => {
     const agent = await activeAgent();
     const partner = await activePartner();

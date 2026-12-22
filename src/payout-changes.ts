@@ -114,7 +114,7 @@ export async function requestPayoutChange(
   const ibanChanged = iban !== profile.iban;
   const taxChanged =
     input.taxProfile !== profile.tax_profile ||
-    regime !== profile.tax_regime ||
+    regime !== regimeFor(profile.tax_profile, profile.tax_regime) ||
     vkn !== profile.vkn;
   if (!ibanChanged && !taxChanged) return fail('nothing_changed');
   const id = newId();
