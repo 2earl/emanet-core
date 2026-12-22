@@ -949,6 +949,97 @@ export async function markPayoutSent(
 }
 
 /**
+ * Ensures a gider pusulası payout has an official GP-<year>-<six digits> number and date recorded,
+ * returning its details so Merkez can prepare and email it to the agent.
+ */
+export async function prepareGiderPusulasi(
+  db: D1Database,
+  staffId: string,
+  payoutId: string,
+  at: number,
+): Promise<
+  Result<{
+    agent_id: string;
+    document_no: string;
+    document_at: number;
+    gross_kurus: number;
+    withholding_kurus: number;
+    net_kurus: number;
+    plate: string | null;
+  }>
+> {
+  const row = await db
+    .prepare(
+      `SELECT p.agent_id, p.document_kind, p.document_no, p.document_at, p.gross_kurus,
+         p.withholding_kurus, p.net_kurus, p.status, v.plate
+       FROM payouts p
+       LEFT JOIN cases c ON c.id = p.case_id
+       LEFT JOIN vehicles v ON v.id = c.vehicle_id
+       WHERE p.id = ?`,
+    )
+    .bind(payoutId)
+    .first<{
+      agent_id: string;
+      document_kind: DocumentKind | null;
+      document_no: string | null;
+      document_at: number | null;
+      gross_kurus: number;
+      withholding_kurus: number;
+      net_kurus: number;
+      status: string;
+      plate: string | null;
+    }>();
+  if (!row) return fail('not_found');
+  if (row.document_kind !== 'gider_pusulasi') return fail('not_gider_pusulasi');
+  if (row.status === 'cancelled') return fail('payout_cancelled');
+
+  let docNo = row.document_no;
+  let docAt = row.document_at;
+  if (!docNo) {
+    const year = new Date((at + 3 * 3600) * 1000).getUTCFullYear();
+    const count =
+      (
+        await db
+          .prepare(
+            `SELECT count(*) AS n FROM payouts WHERE document_kind = 'gider_pusulasi' AND document_no LIKE ?`,
+          )
+          .bind(`GP-${String(year)}-%`)
+          .first<{ n: number }>()
+      )?.n ?? 0;
+    docNo = `GP-${String(year)}-${String(count + 1).padStart(6, '0')}`;
+    docAt = at;
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE payouts SET document_no = coalesce(document_no, ?), document_at = coalesce(document_at, ?),
+             document_by = coalesce(document_by, ?), updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(docNo, docAt, `staff:${staffId}`, at, payoutId),
+      auditStatement(
+        db,
+        at,
+        `staff:${staffId}`,
+        'payout.gider_pusulasi_prepared',
+        `payout:${payoutId}`,
+        {
+          document_no: docNo,
+        },
+      ),
+    ]);
+  }
+  return ok({
+    agent_id: row.agent_id,
+    document_no: docNo,
+    document_at: docAt ?? at,
+    gross_kurus: row.gross_kurus,
+    withholding_kurus: row.withholding_kurus,
+    net_kurus: row.net_kurus,
+    plate: row.plate,
+  });
+}
+
+/**
  * The agent's own e-Fatura, e-Arşiv invoice or e-SMM for a payout, entered by the agent in Emanet
  * Saha or by staff. The first time, its VAT becomes deductible (191) and is owed to the agent; the
  * number can be corrected until the payout is sent. Not for a gider pusulası: we issue that.
