@@ -93,7 +93,7 @@ const CALLOUT_STYLE: Record<
 
 const FRAME = {
   tr: {
-    about: 'Emanet, 2earl’ün bir hizmetidir. Kamu kurumu değildir; icra işlemi yapmaz.',
+    about: 'Emanet özel bir hizmettir. Kamu kurumu değildir; icra işlemi yapmaz.',
     privacy: 'Aydınlatma metni',
     contact: 'İletişim',
     link: 'Düğme çalışmazsa bu adresi tarayıcınıza yapıştırın:',
@@ -101,7 +101,7 @@ const FRAME = {
   },
   en: {
     about:
-      'Emanet is a service of 2earl. It is not a public authority and carries out no enforcement.',
+      'Emanet is a private service. It is not a public authority and carries out no enforcement.',
     privacy: 'Privacy notice',
     contact: 'Contact',
     link: 'If the button doesn’t work, paste this address into your browser:',
@@ -389,8 +389,8 @@ export function invitationMail(
         subject: `${reminder ? 'Hatırlatma: ' : ''}${company} için Emanet daveti`,
         paragraphs: [
           `Sayın ${contactName},`,
-          `2earl, ${company} kurumunu Emanet’e davet ediyor. Emanet, yakalama şerhli araçlarınızı doğrulanmış saha ajanlarıyla bulur, kolluğa bildirir ve yediemine teslim belgelerini size sunar; yalnızca yediemine ulaşan araçlar için ücret ödersiniz.`,
-          'Başlamak için bağlantıyı açın, 2earl hesabınızla (bu e-posta adresiyle) giriş yapın, kurum bilgilerinizi girin ve sözleşmeyi inceleyip onaylayın.',
+          `${company} Emanet’e davet edildi. Emanet, yakalama şerhli araçlarınızı doğrulanmış saha ajanlarıyla bulur, kolluğa bildirir ve yediemine teslim belgelerini size sunar; yalnızca yediemine ulaşan araçlar için ücret ödersiniz.`,
+          'Başlamak için bağlantıyı açın, hesabınızla (bu e-posta adresiyle) giriş yapın, kurum bilgilerinizi girin ve sözleşmeyi inceleyip onaylayın.',
         ],
         rows: [
           { label: 'Kurum', note: company },
@@ -411,8 +411,8 @@ export function invitationMail(
         subject: `${reminder ? 'Reminder: ' : ''}Emanet invitation for ${company}`,
         paragraphs: [
           `Dear ${contactName},`,
-          `2earl invites ${company} to Emanet. Emanet finds your vehicles that carry seizure orders with verified field agents, reports them to the police and gives you the custodian’s documents; you pay only for vehicles that reach custody.`,
-          'To start, open the link, sign in with your 2earl account (with this email address), enter your company’s details, and review and accept the agreement.',
+          `${company} is invited to Emanet. Emanet finds your vehicles that carry seizure orders with verified field agents, reports them to the police and gives you the custodian’s documents; you pay only for vehicles that reach custody.`,
+          'To start, open the link, sign in with your account (with this email address), enter your company’s details, and review and accept the agreement.',
         ],
         rows: [
           { label: 'Company', note: company },
@@ -513,7 +513,7 @@ export function receiptMail(
         badge: 'SÖZLEŞME KAYDI',
         subject: `${company}: Emanet sözleşmesi onaylandı`,
         paragraphs: [
-          `${company} adına Emanet Hizmet Sözleşmesi’ni onayladınız. 2earl kurum bilgilerinizi ve belgelerinizi inceleyip hesabınızı etkinleştirdiğinde size yeniden yazacağız.`,
+          `${company} adına Emanet Hizmet Sözleşmesi’ni onayladınız. Emanet kurum bilgilerinizi ve belgelerinizi inceleyip hesabınızı etkinleştirdiğinde size yeniden yazacağız.`,
         ],
         rows: [
           { label: 'Sözleşme sürümü', note: version },
@@ -530,7 +530,7 @@ export function receiptMail(
         badge: 'AGREEMENT RECORD',
         subject: `${company}: Emanet agreement accepted`,
         paragraphs: [
-          `You accepted the Emanet service agreement for ${company}. We’ll write again once 2earl has checked your details and documents and activated your account.`,
+          `You accepted the Emanet service agreement for ${company}. We’ll write again once Emanet has checked your details and documents and activated your account.`,
         ],
         rows: [
           { label: 'Agreement version', note: version },
@@ -603,7 +603,7 @@ export function agreementReadyMail(
         badge: 'ONAYA HAZIR',
         subject: `${company}: Emanet sözleşmesi onaya hazır`,
         paragraphs: [
-          '2earl sözleşmedeki kendi bilgilerini tamamladı. Emanet Hizmet Sözleşmesi’ni artık okuyup onaylayabilirsiniz.',
+          'Emanet sözleşmedeki kendi bilgilerini tamamladı. Emanet Hizmet Sözleşmesi’ni artık okuyup onaylayabilirsiniz.',
         ],
         action: { label: 'Sözleşmeye git', url },
       }
@@ -615,7 +615,7 @@ export function agreementReadyMail(
         badge: 'READY TO ACCEPT',
         subject: `${company}: the Emanet agreement is ready to accept`,
         paragraphs: [
-          '2earl has completed its own details in the agreement. You can read and accept the Emanet service agreement now.',
+          'Emanet has completed its own details in the agreement. You can read and accept the Emanet service agreement now.',
         ],
         action: { label: 'Open the agreement', url },
       };
@@ -1390,10 +1390,10 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
           : `Your payment (${lira(notice.netKurus, locale)}) is ready. Enter your ${docName} number so we can send it.`,
         paragraphs: tr
           ? [
-              `Onaylanan tesliminizin kurum tahsilatı tamamlandı ve ödemeniz hazır. Ödemeyi gönderebilmemiz için 2earl adına ${docName} düzenleyip belge numarasını Emanet Saha’ya girmeniz gerekiyor.`,
+              `Onaylanan tesliminizin kurum tahsilatı tamamlandı ve ödemeniz hazır. Ödemeyi gönderebilmemiz için, Emanet Saha’da alıcı olarak gösterilen şirket adına ${docName} düzenleyip belge numarasını Emanet Saha’ya girmeniz gerekiyor.`,
             ]
           : [
-              `The partner’s payment for your confirmed delivery has arrived and your payout is ready. Issue ${docName} to 2earl and enter its document number in Emanet Saha so we can send the payment.`,
+              `The partner’s payment for your confirmed delivery has arrived and your payout is ready. Issue ${docName} to the company shown as the buyer in Emanet Saha, and enter its document number in Emanet Saha so we can send the payment.`,
             ],
         rows: [
           ...(notice.plate ? [{ label: notice.plate, plate: true }] : []),
@@ -1532,11 +1532,11 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
         paragraphs: tr
           ? [
               'Hesabınızdaki IBAN değiştirildi. Yeni IBAN sizin adınıza olduğu doğrulanana kadar ödeme yapılmaz.',
-              'Bu değişikliği siz yapmadıysanız hemen bu e-postayı yanıtlayın ve 2earl hesabınızın parolasını değiştirin.',
+              'Bu değişikliği siz yapmadıysanız hemen bu e-postayı yanıtlayın ve hesabınızın parolasını değiştirin.',
             ]
           : [
               'The IBAN on your account was changed. No payout is made until the new IBAN is confirmed to be in your name.',
-              'If you didn’t make this change, reply to this email at once and change your 2earl password.',
+              'If you didn’t make this change, reply to this email at once and change your password.',
             ],
         callout: {
           label: tr ? 'Yeni IBAN' : 'New IBAN',
@@ -1560,11 +1560,11 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
         paragraphs: tr
           ? [
               `Hesabınızdan bir değişiklik istendi: ${what}. Emanet Merkez onaylayana kadar hiçbir şey değişmez; ödemeleriniz kayıtlı IBAN’ınıza yapılır.`,
-              'Bu talebi siz yapmadıysanız hemen bu e-postayı yanıtlayın ve 2earl hesabınızın parolasını değiştirin.',
+              'Bu talebi siz yapmadıysanız hemen bu e-postayı yanıtlayın ve hesabınızın parolasını değiştirin.',
             ]
           : [
               `A change was asked for from your account: ${what}. Nothing changes until Emanet Merkez approves it; your payments go to the IBAN on record.`,
-              'If you didn’t ask for this, reply to this email at once and change your 2earl password.',
+              'If you didn’t ask for this, reply to this email at once and change your password.',
             ],
         ...(notice.iban
           ? {
@@ -1659,11 +1659,11 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
         paragraphs: tr
           ? [
               'Emanet Saha hesabınızın e-posta adresi değiştirildi. Bundan sonraki e-postalar yeni adrese gider.',
-              'Bu değişikliği siz yapmadıysanız hemen bu e-postayı yanıtlayın ve 2earl hesabınızın parolasını değiştirin.',
+              'Bu değişikliği siz yapmadıysanız hemen bu e-postayı yanıtlayın ve hesabınızın parolasını değiştirin.',
             ]
           : [
               'The email address of your Emanet Saha account was changed. Emails go to the new address from now on.',
-              'If you didn’t make this change, reply to this email at once and change your 2earl password.',
+              'If you didn’t make this change, reply to this email at once and change your password.',
             ],
         callout: {
           label: tr ? 'Yeni e-posta' : 'New email',
@@ -1924,9 +1924,9 @@ export function supportReplyMail(
         tone: 'brand',
         badge: 'DESTEK YANITI',
         subject: 'Emanet: destek talebinize yanıt verildi',
-        preview: 'Destek talebinize 2earl ekibi yanıt yazdı. Görmek için giriş yapın.',
+        preview: 'Destek talebinize ekibimiz yanıt yazdı. Görmek için giriş yapın.',
         paragraphs: [
-          'Destek talebinize 2earl ekibi yanıt yazdı. Yanıtı görmek için hesabınızla giriş yapın.',
+          'Destek talebinize ekibimiz yanıt yazdı. Yanıtı görmek için hesabınızla giriş yapın.',
         ],
         action: { label: 'Yanıtı oku', url },
       }
@@ -1937,8 +1937,8 @@ export function supportReplyMail(
         tone: 'brand',
         badge: 'SUPPORT REPLY',
         subject: 'Emanet: we replied to your support request',
-        preview: 'The 2earl team replied to your support request. Sign in to read it.',
-        paragraphs: ['The 2earl team replied to your support request. Sign in to read the answer.'],
+        preview: 'Our team replied to your support request. Sign in to read it.',
+        paragraphs: ['Our team replied to your support request. Sign in to read the answer.'],
         action: { label: 'Read the reply', url },
       };
 }
@@ -2024,7 +2024,7 @@ export function invitationRequestReceiptMail(
         preview: `${company} için Emanet davet isteğinizi aldık. Ekibimiz inceleyip size yazacak.`,
         paragraphs: [
           `Sayın ${contactName},`,
-          `${company} için Emanet davet isteğinizi aldık. 2earl ekibi isteğinizi inceleyip size bu adresten yazacak; gerekirse sizi arayacağız.`,
+          `${company} için Emanet davet isteğinizi aldık. Ekibimiz isteğinizi inceleyip size bu adresten yazacak; gerekirse sizi arayacağız.`,
           'Davet gönderdiğimizde, bağlantıyla kurum bilgilerinizi girer ve sözleşmeyi inceleyip onaylarsınız.',
         ],
         after: ['Bu isteği siz göndermediyseniz bu e-postayı yanıtlayarak bize bildirin.'],
@@ -2039,7 +2039,7 @@ export function invitationRequestReceiptMail(
         preview: `We received your request to invite ${company} to Emanet.`,
         paragraphs: [
           `Dear ${contactName},`,
-          `We received your request to invite ${company} to Emanet. The 2earl team will review it and write to you at this address; we may call you if we need more.`,
+          `We received your request to invite ${company} to Emanet. Our team will review it and write to you at this address; we may call you if we need more.`,
           'When we send the invitation, you use its link to enter your company’s details and review and accept the agreement.',
         ],
         after: ['If you didn’t send this request, reply to this email to tell us.'],
