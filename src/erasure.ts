@@ -145,6 +145,8 @@ export interface ArchivePayload {
   documents: Record<string, unknown>[];
   acceptances: Record<string, unknown>[];
   requests: Record<string, unknown>[];
+  /** Changes of IBAN or way of being paid (older archives: absent). */
+  payout_changes?: Record<string, unknown>[];
   privacy_requests: Record<string, unknown>[];
   /** Support tickets with their messages and the names of their files (older archives: absent). */
   support?: Record<string, unknown>[];
@@ -199,42 +201,54 @@ export async function eraseAgent(
   if (by !== 'system' && blockers.payouts_pending > 0) return fail('payouts_pending');
 
   const rows = async (sql: string) => (await db.prepare(sql).bind(agentId).all()).results;
-  const [checks, documents, acceptances, requests, privacy, tickets, messages, files] =
-    await Promise.all([
-      rows(
-        'SELECT kind, provider, result, reviewed_by, created_at FROM kyc_checks WHERE agent_id = ? ORDER BY created_at',
-      ),
-      rows(
-        `SELECT d.id, d.kind, d.barcode, d.sha256, d.uploaded_at, d.status, d.outcome, d.decided_by, d.decided_at, d.note,
+  const [
+    checks,
+    documents,
+    acceptances,
+    requests,
+    payoutChanges,
+    privacy,
+    tickets,
+    messages,
+    files,
+  ] = await Promise.all([
+    rows(
+      'SELECT kind, provider, result, reviewed_by, created_at FROM kyc_checks WHERE agent_id = ? ORDER BY created_at',
+    ),
+    rows(
+      `SELECT d.id, d.kind, d.barcode, d.sha256, d.uploaded_at, d.status, d.outcome, d.decided_by, d.decided_at, d.note,
          d.request_id, d.file_ref,
          EXISTS (SELECT 1 FROM erased_files x WHERE x.file_ref = d.file_ref) AS file_gone
        FROM agent_documents d WHERE d.agent_id = ? ORDER BY d.uploaded_at`,
-      ),
-      rows(
-        'SELECT version, sha256, locale, accepted_at, withdrawn_at FROM agent_acceptances WHERE agent_id = ? ORDER BY accepted_at',
-      ),
-      rows(
-        'SELECT kind, subject, note, status, answer, created_by, created_at, answered_at, closed_by, closed_at FROM agent_requests WHERE agent_id = ? ORDER BY created_at',
-      ),
-      rows(
-        `SELECT id, kind, channel, note, received_at, due_at, status, outcome, closed_at FROM privacy_requests
+    ),
+    rows(
+      'SELECT version, sha256, locale, accepted_at, withdrawn_at FROM agent_acceptances WHERE agent_id = ? ORDER BY accepted_at',
+    ),
+    rows(
+      'SELECT kind, subject, note, status, answer, created_by, created_at, answered_at, closed_by, closed_at FROM agent_requests WHERE agent_id = ? ORDER BY created_at',
+    ),
+    rows(
+      'SELECT iban, tax_profile, tax_regime, vkn, status, note, created_at, decided_at, decided_by FROM agent_payout_changes WHERE agent_id = ? ORDER BY created_at',
+    ),
+    rows(
+      `SELECT id, kind, channel, note, received_at, due_at, status, outcome, closed_at FROM privacy_requests
        WHERE subject_kind = 'agent' AND subject_ref = ? ORDER BY received_at`,
-      ),
-      rows(
-        `SELECT id, subject, category, status, created_at, closed_at FROM support_tickets
+    ),
+    rows(
+      `SELECT id, subject, category, status, created_at, closed_at FROM support_tickets
        WHERE requester_kind = 'agent' AND requester_ref = ? ORDER BY created_at`,
-      ),
-      rows(
-        `SELECT m.ticket_id, m.author_kind, m.author, m.body, m.created_at FROM support_messages m
+    ),
+    rows(
+      `SELECT m.ticket_id, m.author_kind, m.author, m.body, m.created_at FROM support_messages m
        JOIN support_tickets t ON t.id = m.ticket_id
        WHERE t.requester_kind = 'agent' AND t.requester_ref = ? ORDER BY m.created_at, m.rowid`,
-      ),
-      rows(
-        `SELECT a.ticket_id, a.name, a.content_type, a.size, a.sha256, a.created_at FROM support_attachments a
+    ),
+    rows(
+      `SELECT a.ticket_id, a.name, a.content_type, a.size, a.sha256, a.created_at FROM support_attachments a
        JOIN support_tickets t ON t.id = a.ticket_id
        WHERE t.requester_kind = 'agent' AND t.requester_ref = ? ORDER BY a.created_at`,
-      ),
-    ]);
+    ),
+  ]);
 
   const profile: Record<string, unknown> = { ...agent };
   const sealedId = profile.tckn_enc;
@@ -263,6 +277,7 @@ export async function eraseAgent(
     }),
     acceptances,
     requests,
+    payout_changes: payoutChanges,
     privacy_requests: privacy,
     support: tickets.map((t) => ({
       ...t,
@@ -358,6 +373,7 @@ export async function eraseAgent(
       .prepare("DELETE FROM support_tickets WHERE requester_kind = 'agent' AND requester_ref = ?")
       .bind(agentId),
     db.prepare('DELETE FROM agent_requests WHERE agent_id = ?').bind(agentId),
+    db.prepare('DELETE FROM agent_payout_changes WHERE agent_id = ?').bind(agentId),
     db
       .prepare(
         'UPDATE agent_acceptances SET withdrawn_at = ? WHERE agent_id = ? AND withdrawn_at IS NULL',

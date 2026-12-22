@@ -907,11 +907,19 @@ cases a year) and a message. The request is tied to the login account.
   on the payout (`payouts.iban`, migration 0019). A second approval, and marking it sent, refuse with
   `iban_changed` when the agent's IBAN is no longer that one or no longer verified; Merkez shows the
   fixed IBAN as the one to send to. The accounting export uses it too.
+- **An active agent's IBAN and way of being paid change only with staff's approval**
+  (`src/payout-changes.ts`, migration 0030). The agent asks in Emanet Saha; the `agents` row keeps what
+  was checked, and payments go on to it, until an owner or admin approves in Emanet Merkez. Approving
+  an IBAN says it was checked to be in the agent's own name, so it is verified at once; refusing needs a
+  reason the agent reads. One change waits per agent; a newer one takes its place. A new IBAN can't be
+  approved while a payout ordered to the old one is unsent (`payouts_in_flight`), and payouts already
+  booked keep their tax treatment. `updateProfile` refuses both once active (`approval_needed`).
 - **Separate hands.** The staff member who confirmed a delivery (`payouts.confirmed_by`) can't order
   its payout (`same_staff`), except in development mode. Large payouts still need a second admin.
 - **One partner per tax number**, at approval (§5) and when staff edit a partner (`vkn_exists`).
 - **Security notices** to agents, whatever `agent_mail` says: when the IBAN changes (masked, to the
-  verified address) and when the verified address changes (to the old address).
+  verified address), when a change of IBAN or way of being paid is asked for and when it is decided,
+  and when the verified address changes (to the old address).
 - **Email codes:** at most five codes and ten wrong guesses a day per agent, across codes
   (`too_many_codes`), so a six-digit code can't be worn down by asking again.
 - **Deleted accounts:** login's `deleteUser` also cancels the account's open company application and

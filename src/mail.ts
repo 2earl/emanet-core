@@ -984,6 +984,15 @@ export type AgentNotice =
   | { kind: 'erasure_refused'; reason: string }
   /** Security notices: always sent, whatever the agent_mail setting. */
   | { kind: 'iban_changed'; masked: string }
+  /** A change of IBAN (masked) or way of being paid was asked for, then decided by staff. */
+  | { kind: 'payout_change_requested'; iban: string | null; tax: boolean }
+  | {
+      kind: 'payout_change_decided';
+      approved: boolean;
+      iban: string | null;
+      tax: boolean;
+      reason: string | null;
+    }
   | { kind: 'email_changed'; masked: string };
 
 const AGENT_WHY = {
@@ -1538,6 +1547,104 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
         action: { label: tr ? 'Hesabımı gör' : 'See my account', url: `${saha}/account` },
         after: [SECURITY_WHY[locale]],
       };
+    case 'payout_change_requested': {
+      const what = payoutChangeWords(locale, notice);
+      return {
+        ...base,
+        tone: 'alert',
+        badge: tr ? 'GÜVENLİK UYARISI' : 'SECURITY ALERT',
+        subject: tr
+          ? 'Emanet Saha: ödeme bilgisi değişikliği talebiniz alındı'
+          : 'Emanet Saha: we have your request to change your payment details',
+        preview: tr ? `Onay bekliyor: ${what}.` : `Waiting for approval: ${what}.`,
+        paragraphs: tr
+          ? [
+              `Hesabınızdan bir değişiklik istendi: ${what}. Emanet Merkez onaylayana kadar hiçbir şey değişmez; ödemeleriniz kayıtlı IBAN’ınıza yapılır.`,
+              'Bu talebi siz yapmadıysanız hemen bu e-postayı yanıtlayın ve 2earl hesabınızın parolasını değiştirin.',
+            ]
+          : [
+              `A change was asked for from your account: ${what}. Nothing changes until Emanet Merkez approves it; your payments go to the IBAN on record.`,
+              'If you didn’t ask for this, reply to this email at once and change your 2earl password.',
+            ],
+        ...(notice.iban
+          ? {
+              callout: {
+                label: tr ? 'İstenen IBAN' : 'IBAN asked for',
+                text: notice.iban,
+                tone: 'alert' as const,
+                mono: true,
+              },
+            }
+          : {}),
+        action: { label: tr ? 'Talebi gör' : 'See the request', url: `${saha}/account#payment` },
+        after: [SECURITY_WHY[locale]],
+      };
+    }
+    case 'payout_change_decided': {
+      const what = payoutChangeWords(locale, notice);
+      return {
+        ...base,
+        tone: notice.approved ? 'good' : 'warn',
+        badge: notice.approved
+          ? tr
+            ? 'DEĞİŞİKLİK ONAYLANDI'
+            : 'CHANGE APPROVED'
+          : tr
+            ? 'DEĞİŞİKLİK ONAYLANMADI'
+            : 'CHANGE NOT APPROVED',
+        subject: notice.approved
+          ? tr
+            ? 'Emanet Saha: ödeme bilgileriniz güncellendi'
+            : 'Emanet Saha: your payment details were updated'
+          : tr
+            ? 'Emanet Saha: ödeme bilgisi değişikliğiniz onaylanmadı'
+            : 'Emanet Saha: your payment details were not changed',
+        preview: notice.approved
+          ? tr
+            ? `Onaylandı: ${what}.`
+            : `Approved: ${what}.`
+          : tr
+            ? `Onaylanmadı: ${what}.`
+            : `Not approved: ${what}.`,
+        paragraphs: notice.approved
+          ? tr
+            ? [
+                `Emanet Merkez istediğiniz değişikliği onayladı: ${what}. Bundan sonraki ödemelerde geçerlidir.`,
+                'Bu değişikliği siz istemediyseniz hemen bu e-postayı yanıtlayın.',
+              ]
+            : [
+                `Emanet Merkez approved the change you asked for: ${what}. It applies to payments from now on.`,
+                'If you didn’t ask for this change, reply to this email at once.',
+              ]
+          : tr
+            ? [
+                `Emanet Merkez istediğiniz değişikliği onaylamadı: ${what}. Kayıtlı bilgileriniz aynı kaldı.`,
+              ]
+            : [
+                `Emanet Merkez did not approve the change you asked for: ${what}. Your details stay as they were.`,
+              ],
+        ...(notice.reason
+          ? {
+              callout: {
+                label: tr ? 'Gerekçe' : 'Reason',
+                text: notice.reason,
+                tone: 'warn' as const,
+              },
+            }
+          : notice.iban
+            ? {
+                callout: {
+                  label: tr ? 'Yeni IBAN' : 'New IBAN',
+                  text: notice.iban,
+                  tone: 'good' as const,
+                  mono: true,
+                },
+              }
+            : {}),
+        action: { label: tr ? 'Hesabımı gör' : 'See my account', url: `${saha}/account#payment` },
+        after: [SECURITY_WHY[locale]],
+      };
+    }
     case 'email_changed':
       return {
         ...base,
@@ -1570,6 +1677,12 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
   }
 }
 
+/** What a change of payment details touches: "IBAN", "ödeme şekli", or both. */
+const payoutChangeWords = (locale: MailLocale, what: { iban: string | null; tax: boolean }) =>
+  [what.iban ? 'IBAN' : '', what.tax ? (locale === 'tr' ? 'ödeme şekli' : 'how you are paid') : '']
+    .filter(Boolean)
+    .join(locale === 'tr' ? ' ve ' : ' and ');
+
 const SECURITY_WHY = {
   tr: 'Bu e-postayı Emanet Saha hesabınızda güvenlikle ilgili bir değişiklik yapıldığı için alıyorsunuz. Bu bildirimler kapatılamaz.',
   en: 'You get this email because a security-related change was made on your Emanet Saha account. These notices can’t be switched off.',
@@ -1583,6 +1696,29 @@ export const maskEmail = (email: string) => {
 };
 
 // ---- To staff -----------------------------------------------------------------------------------
+
+/** For 2earl's staff: an active agent asked for another IBAN or way of being paid. */
+export function payoutChangeStaffMail(
+  to: string,
+  what: { iban: string | null; tax: boolean },
+  url: string,
+): Mail {
+  const words = payoutChangeWords('tr', what);
+  return {
+    to,
+    locale: 'tr',
+    product: 'Merkez',
+    tone: 'warn',
+    badge: 'ONAY BEKLİYOR',
+    subject: `Emanet: görevli değişiklik istedi (${words})`,
+    preview: `Bir saha görevlisinin değişiklik talebi onayınızı bekliyor: ${words}.`,
+    paragraphs: [
+      `Etkin bir saha görevlisi ödeme bilgilerinde değişiklik istedi: ${words}. Siz karar verene kadar ödemeler kayıtlı IBAN’a yapılır.`,
+    ],
+    ...(what.iban ? { rows: [{ label: 'İstenen IBAN', note: what.iban, mono: true }] } : {}),
+    action: { label: 'Talebi incele', url },
+  };
+}
 
 /** For 2earl's staff: an agent entered their e-Fatura, e-Arşiv, or e-SMM number for a payout. */
 export function payoutDocumentSubmittedMail(

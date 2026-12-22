@@ -115,7 +115,7 @@ describe('joining', () => {
     });
   });
 
-  it('once active, only the phone and IBAN change, and a new IBAN needs checking again', async () => {
+  it('once active, only the phone changes at once; the IBAN and tax details need approval', async () => {
     const agent = await newAgent();
     unwrap(await updateProfile(db(), agent, profile(), T0));
     await db()
@@ -129,21 +129,23 @@ describe('joining', () => {
     expect(await updateProfile(db(), agent, profile(), T0)).toMatchObject({
       error: 'profile_locked',
     });
-    unwrap(await updateProfile(db(), agent, profile({ phone: randomMobile(), tckn: null }), T0));
-    expect(unwrap(await agentProfile(db(), agent)).iban_verified).toBe(true);
-    unwrap(
-      await updateProfile(
-        db(),
-        agent,
-        profile({
-          iban: 'TR320010009999901234567890',
-          tckn: null,
-          phone: unwrap(await agentProfile(db(), agent)).phone ?? '',
-        }),
-        T0,
-      ),
-    );
-    expect(unwrap(await agentProfile(db(), agent)).iban_verified).toBe(false);
+    const phone = randomMobile();
+    unwrap(await updateProfile(db(), agent, profile({ phone, tckn: null }), T0));
+    for (const change of [
+      { iban: 'TR320010009999901234567890' },
+      { taxRegime: 'esnaf_exempt' as const },
+      { taxProfile: 'company' as const, vkn: '1234567890' },
+    ]) {
+      expect(
+        await updateProfile(db(), agent, profile({ ...change, phone, tckn: null }), T0),
+      ).toMatchObject({ error: 'approval_needed' });
+    }
+    expect(unwrap(await agentProfile(db(), agent))).toMatchObject({
+      phone,
+      iban: 'TR330006100519786457841326',
+      iban_verified: true,
+      tax_class: 'non_taxpayer',
+    });
   });
 
   it('exports the profile, and deleting the account removes it', async () => {
