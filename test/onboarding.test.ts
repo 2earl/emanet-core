@@ -569,7 +569,7 @@ describe('onboarding', () => {
     );
   });
 
-  it('can’t be accepted while 2earl’s own details are missing', async () => {
+  it('can’t be accepted while 2earl’s own details are missing, except in development mode', async () => {
     const box = outbox();
     const { id, user } = await ready(box);
     await db().prepare('DELETE FROM provider_details').run();
@@ -578,10 +578,30 @@ describe('onboarding', () => {
       expect(contract.final).toBe(false);
       expect(contract.text).toContain('[2earl Türkiye şirketinin ticaret unvanı]');
       expect(await signNow(id, user, box)).toMatchObject({ error: 'provider_incomplete' });
+      const waitingView = unwrap(await onboardingForUser(db(), id, user, T0 + 200));
+      expect(waitingView.journey.phase).toBe('agreement_waits');
+
+      // In development mode, an invited company can accept the agreement even without provider details.
+      await db()
+        .prepare(
+          `INSERT INTO settings (key, value, updated_by, updated_at) VALUES ('dev_mode', '1', 'staff-1', ?)
+           ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at`,
+        )
+        .bind(T0)
+        .run();
+      const devView = unwrap(await onboardingForUser(db(), id, user, T0 + 200));
+      expect(devView.journey.phase).toBe('agreement');
+      expect(devView.journey.turn).toBe('company');
+      const devContract = unwrap(await contractFor(db(), id, user, T0 + 200));
+      expect(devContract.final).toBe(true);
+      unwrap(await signNow(id, user, box));
+      expect(unwrap(await onboardingForUser(db(), id, user, T0 + 300)).status).toBe('signed');
     } finally {
+      await db().prepare(`DELETE FROM settings WHERE key = 'dev_mode'`).run();
       unwrap(await setProvider(db(), 'staff-1', PROVIDER, T0));
     }
-    const contract = unwrap(await contractFor(db(), id, user, T0 + 300));
+    const { id: secondId, user: secondUser } = await ready(box);
+    const contract = unwrap(await contractFor(db(), secondId, secondUser, T0 + 300));
     expect(contract.final).toBe(true);
     expect(contract.text).toContain('2earl Teknoloji A.Ş.');
     expect(contract.text).not.toContain('[2earl');
