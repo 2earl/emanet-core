@@ -162,8 +162,16 @@ async function documentsOf(db: D1Database, id: string): Promise<OnboardingDocume
   return results;
 }
 
-async function view(db: D1Database, row: Row): Promise<Onboarding & { note: string | null }> {
-  const [documents, company] = await Promise.all([documentsOf(db, row.id), provider(db)]);
+async function view(
+  db: D1Database,
+  row: Row,
+  at?: number,
+): Promise<Onboarding & { note: string | null }> {
+  const [documents, company, settings] = await Promise.all([
+    documentsOf(db, row.id),
+    provider(db),
+    readSettings(db, at),
+  ]);
   const kinds = new Set(documents.map((d) => d.kind));
   return {
     id: row.id,
@@ -199,7 +207,7 @@ async function view(db: D1Database, row: Row): Promise<Onboarding & { note: stri
       details: row.details !== null,
       documents: REQUIRED_DOCUMENTS.every((kind) => kinds.has(kind)),
       signed: row.signed_at !== null,
-      provider: company !== null,
+      provider: company !== null || settings.dev_mode === 1,
     }),
   };
 }
@@ -378,7 +386,7 @@ export async function listOnboardings(
   db: D1Database,
   status: OnboardingStatus | null,
 ): Promise<Result<Omit<Onboarding, 'documents' | 'details' | 'price_list'>[]>> {
-  const [{ results }, company] = await Promise.all([
+  const [{ results }, company, settings] = await Promise.all([
     db
       .prepare(
         `SELECT id, kind, company, contact_name, contact_email, locale, reconfirm_days, status, invited_by,
@@ -399,6 +407,7 @@ export async function listOnboardings(
         }
       >(),
     provider(db),
+    readSettings(db),
   ]);
   return ok(
     results.map(({ has_details, required_documents, ...row }) => ({
@@ -409,7 +418,7 @@ export async function listOnboardings(
         details: has_details === 1,
         documents: required_documents === REQUIRED_DOCUMENTS.length,
         signed: row.signed_at !== null,
-        provider: company !== null,
+        provider: company !== null || settings.dev_mode === 1,
       }),
     })),
   );
@@ -767,7 +776,7 @@ export async function onboardingForUser(
 ): Promise<Result<Onboarding & { contract_text: string | null }>> {
   const row = await owned(db, id, userId, at, false);
   if (!row.ok) return row;
-  const rest = withoutNote(await view(db, row.value));
+  const rest = withoutNote(await view(db, row.value, at));
   const text = await db
     .prepare('SELECT contract_text FROM onboardings WHERE id = ?')
     .bind(id)
@@ -935,14 +944,16 @@ export async function contractFor(
   if (!row.ok) return row;
   if (!row.value.details) return fail('details_missing');
   const prices = row.value.price_list ? (JSON.parse(row.value.price_list) as ContractPrice) : null;
-  return ok(
-    await renderContract(
-      JSON.parse(row.value.details) as Details,
-      prices,
-      row.value.reconfirm_days,
-      await provider(db),
-    ),
+  const [company, settings] = await Promise.all([provider(db), readSettings(db, at)]);
+  const rendered = await renderContract(
+    JSON.parse(row.value.details) as Details,
+    prices,
+    row.value.reconfirm_days,
+    company,
   );
+  // Development mode lets invited companies accept a draft agreement during testing even before
+  // 2earl's own company details are set.
+  return ok(settings.dev_mode === 1 ? { ...rendered, final: true } : rendered);
 }
 
 /**
