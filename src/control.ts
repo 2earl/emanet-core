@@ -147,6 +147,8 @@ export async function listInvoices(db: D1Database, partnerId: string | null): Pr
     .prepare(
       `SELECT i.id, i.partner_id, p.legal_name, i.number, i.issued_at, i.net_kurus, i.kdv_kurus,
          i.kdv_withholding_tenths, i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus, i.status,
+         i.created_by, i.payment_notice_at, i.payment_notice_ref, i.payment_notice_amount_kurus,
+         i.payment_notice_value_date, i.payment_notice_note,
          (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
        FROM invoices i JOIN partners p ON p.id = i.partner_id
        WHERE (? IS NULL OR i.partner_id = ?) ORDER BY i.issued_at DESC LIMIT 500`,

@@ -147,6 +147,7 @@ import {
   rejectDelivery,
   setInvoiceNumber,
   markPayoutSent,
+  notifyInvoicePayment,
   orderPayout,
   payoutDocument,
   prepareGiderPusulasi,
@@ -184,6 +185,10 @@ import {
 } from './kyc';
 import {
   agentMail,
+  invoiceCreatedStaffMail,
+  invoiceIssuedPartnerMail,
+  invoicePaidPartnerMail,
+  invoicePaymentNotifiedStaffMail,
   mailer,
   maskEmail,
   maskIban,
@@ -246,6 +251,7 @@ import {
   caseDocuments,
   invoice as partnerInvoice,
   invoices as partnerInvoices,
+  partnerUninvoiced,
   report,
   timeline,
 } from './partner-views';
@@ -476,10 +482,110 @@ export class PartnerApi extends WorkerEntrypoint<Env> {
     );
   }
 
-  async invoices(orgId: string) {
+  async invoices(orgId: string, status?: 'issued' | 'paid' | 'cancelled' | 'unpaid' | null) {
     const partner = await partnerByOrg(this.env.DB, orgId);
     if (!partner) return fail('not_a_partner');
-    return partnerInvoices(this.env.DB, partner);
+    return partnerInvoices(this.env.DB, partner, status);
+  }
+
+  /** Delivered cases closed on yediemin for this organization that are not invoiced yet. */
+  async uninvoiced(orgId: string) {
+    const partner = await partnerByOrg(this.env.DB, orgId);
+    if (!partner) return fail('not_a_partner');
+    return partnerUninvoiced(this.env.DB, partner);
+  }
+
+  /** Partner creates an invoice (UI or API) for its delivered cases, optionally with e-Fatura no. */
+  async createInvoice(
+    orgId: string,
+    actor: string,
+    input: { number?: string | null; uuid?: string | null; case_ids?: string[] } = {},
+  ) {
+    const partner = await partnerByOrg(this.env.DB, orgId);
+    if (!partner) return fail('not_a_partner');
+    const result = await issueInvoice(this.env.DB, actor, partner.id, now(), {
+      number: input.number ?? null,
+      uuid: input.uuid ?? null,
+      ...(input.case_ids?.length ? { caseIds: input.case_ids } : {}),
+      actorKind: 'partner',
+    });
+    if (result.ok) {
+      await this.send(
+        invoiceCreatedStaffMail(
+          this.env.STAFF_EMAIL,
+          {
+            company: partner.legalName,
+            number: result.value.number,
+            cases: result.value.cases.length,
+            totalKurus: result.value.total_kurus,
+          },
+          `${this.env.MERKEZ_ORIGIN}/money#invoices`,
+        ),
+      );
+    }
+    return result;
+  }
+
+  /** Partner sets or updates the e-Fatura number on its own open invoice. */
+  async setInvoiceNumber(
+    orgId: string,
+    actor: string,
+    invoiceId: string,
+    input: { number: string; uuid?: string | null },
+  ) {
+    const partner = await partnerByOrg(this.env.DB, orgId);
+    if (!partner) return fail('not_a_partner');
+    return setInvoiceNumber(this.env.DB, actor, invoiceId, input, now(), {
+      partnerId: partner.id,
+      actorKind: 'partner',
+    });
+  }
+
+  /**
+   * Partner informs Emanet (UI or API) that an unpaid invoice for vehicles closed on yediemin has
+   * been paid. Notifies Merkez staff; only Merkez marks the invoice paid after bank verification.
+   */
+  async notifyInvoicePayment(
+    orgId: string,
+    actor: string,
+    invoiceId: string,
+    input: {
+      bank_ref: string;
+      amount_kurus?: number | null;
+      value_date?: string | null;
+      note?: string | null;
+    },
+  ) {
+    const partner = await partnerByOrg(this.env.DB, orgId);
+    if (!partner) return fail('not_a_partner');
+    const result = await notifyInvoicePayment(
+      this.env.DB,
+      partner.id,
+      actor,
+      invoiceId,
+      input,
+      now(),
+    );
+    if (result.ok) {
+      const inv = await this.env.DB.prepare('SELECT number FROM invoices WHERE id = ?')
+        .bind(invoiceId)
+        .first<{ number: string | null }>();
+      await this.send(
+        invoicePaymentNotifiedStaffMail(
+          this.env.STAFF_EMAIL,
+          {
+            company: partner.legalName,
+            number: inv?.number ?? null,
+            bankRef: result.value.payment_notice_ref,
+            amountKurus: result.value.payment_notice_amount_kurus,
+            valueDate: result.value.payment_notice_value_date,
+            note: result.value.payment_notice_note,
+          },
+          `${this.env.MERKEZ_ORIGIN}/money#invoices`,
+        ),
+      );
+    }
+    return result;
   }
 
   // ---- Support desk (docs/DESIGN.md §20) ----
@@ -1619,8 +1725,51 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return result;
   }
 
-  async issueInvoice(staffId: string, partnerId: string) {
-    return issueInvoice(this.env.DB, staffId, partnerId, now());
+  async issueInvoice(
+    staffId: string,
+    partnerId: string,
+    input: { number?: string | null; uuid?: string | null } = {},
+  ) {
+    const result = await issueInvoice(this.env.DB, staffId, partnerId, now(), {
+      number: input.number ?? null,
+      uuid: input.uuid ?? null,
+      actorKind: 'staff',
+    });
+    if (result.ok) {
+      const partner = await this.env.DB.prepare(
+        `SELECT p.legal_name, p.org_id, p.billing_email, p.contact_email, o.locale
+         FROM partners p LEFT JOIN onboardings o ON o.partner_id = p.id
+         WHERE p.id = ? ORDER BY o.approved_at DESC LIMIT 1`,
+      )
+        .bind(partnerId)
+        .first<{
+          legal_name: string;
+          org_id: string;
+          billing_email: string | null;
+          contact_email: string | null;
+          locale: MailLocale | null;
+        }>();
+      const to = partner?.billing_email ?? partner?.contact_email;
+      if (partner && to) {
+        await this.send(
+          invoiceIssuedPartnerMail(
+            partner.locale ?? 'tr',
+            to,
+            partner.legal_name,
+            {
+              number: result.value.number,
+              cases: result.value.cases.length,
+              netKurus: result.value.net_kurus,
+              kdvKurus: result.value.kdv_kurus,
+              withheldKurus: result.value.kdv_withheld_kurus,
+              totalKurus: result.value.total_kurus,
+            },
+            `${this.env.KURUMSAL_ORIGIN}/o/${partner.org_id}/invoices/${result.value.id}`,
+          ),
+        );
+      }
+    }
+    return result;
   }
 
   /** The number the e-invoice provider gave an invoice. */
@@ -1698,6 +1847,40 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     const already = new Set(beforeReady.map((r) => r.id));
     const result = await recordReceipt(this.env.DB, staffId, receipt, now());
     if (result.ok) {
+      if (result.value.invoice_paid && receipt.invoiceId) {
+        const paidInfo = await this.env.DB.prepare(
+          `SELECT p.legal_name, p.org_id, p.billing_email, p.contact_email, i.number, i.total_kurus,
+             (SELECT o.locale FROM onboardings o WHERE o.partner_id = p.id ORDER BY o.approved_at DESC LIMIT 1) AS locale
+           FROM invoices i JOIN partners p ON p.id = i.partner_id
+           WHERE i.id = ?`,
+        )
+          .bind(receipt.invoiceId)
+          .first<{
+            legal_name: string;
+            org_id: string;
+            billing_email: string | null;
+            contact_email: string | null;
+            number: string | null;
+            total_kurus: number;
+            locale: MailLocale | null;
+          }>();
+        const to = paidInfo?.billing_email ?? paidInfo?.contact_email;
+        if (paidInfo && to) {
+          await this.send(
+            invoicePaidPartnerMail(
+              paidInfo.locale ?? 'tr',
+              to,
+              paidInfo.legal_name,
+              {
+                number: paidInfo.number,
+                totalKurus: paidInfo.total_kurus,
+                bankRef: receipt.bankRef.trim(),
+              },
+              `${this.env.KURUMSAL_ORIGIN}/o/${paidInfo.org_id}/invoices/${receipt.invoiceId}`,
+            ),
+          );
+        }
+      }
       const { results: nowReady } = await this.env.DB.prepare(
         `SELECT p.id, p.agent_id, p.document_kind, p.tax_class, p.net_kurus, v.plate
          FROM payouts p
