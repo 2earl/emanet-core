@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { partnerByOrg } from '../src/cases';
 import { renderContract } from '../src/contract';
 import type { ControlApi, PartnerApi, PublicApi } from '../src/index';
-import type { Mail } from '../src/mail';
+import { text, type Mail } from '../src/mail';
 import {
   addDocument,
   approve,
@@ -201,7 +201,7 @@ describe('onboarding', () => {
     unwrap(await signNow(id, user, box));
     // A receipt to the signer, with the hash; a note to staff.
     const receipt = box.sent.find((m) => m.subject.includes('sözleşmesi onaylandı'));
-    expect(receipt?.paragraphs.join(' ')).toMatch(/[0-9a-f]{64}/);
+    expect(receipt ? text(receipt) : '').toMatch(/[0-9a-f]{64}/);
     expect(box.sent.at(-1)?.to).toBe('staff@example.test');
 
     const staffView = unwrap(await onboardingForStaff(db(), id));
@@ -450,7 +450,8 @@ describe('onboarding', () => {
       contract_sha256: null,
       contract_text: null,
     });
-    expect(box.sent.at(-1)?.paragraphs[0]).toContain('Adres eksik');
+    const returned = box.sent.at(-1);
+    expect(returned ? text(returned) : '').toContain('Adres eksik');
     unwrap(
       await saveDetails(
         db(),
