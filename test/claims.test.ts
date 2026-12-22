@@ -117,6 +117,9 @@ describe('hunts and claims', () => {
 
     const details = unwrap(await claimDetails(db(), first, claim.id, T0 + 60));
     expect(details.places[0]?.address).toBe('Gizli Sk. No:7');
+    // The amount shown on the list stays in view, and nothing was seen yet.
+    expect(details.earn_kurus).toBeGreaterThan(0);
+    expect(details.sighting).toBeNull();
     expect(await claimDetails(db(), second, claim.id, T0 + 60)).toMatchObject({
       error: 'not_found',
     });
@@ -127,6 +130,24 @@ describe('hunts and claims', () => {
       .bind(`claim:${claim.id}`)
       .first<{ n: number }>();
     expect(viewed?.n).toBe(1);
+  });
+
+  it('gives the agent the last place they saw the vehicle', async () => {
+    await payoutRule();
+    const { vehicleId } = await huntableVehicle();
+    const agent = await activeAgent();
+    const claim = unwrap(await claimVehicle(db(), agent, vehicleId, T0));
+    const see = (lat: number, at: number) =>
+      recordSighting(db(), agent, claim.id, { lat, lng: 27.1, accuracy_m: 9, taken_at: at }, at);
+    unwrap(await see(38.4, T0 + 60));
+    // It drove off and was found again elsewhere.
+    unwrap(await see(38.5, T0 + 600));
+    expect(unwrap(await claimDetails(db(), agent, claim.id, T0 + 700)).sighting).toEqual({
+      lat: 38.5,
+      lng: 27.1,
+      accuracy_m: 9,
+      taken_at: T0 + 600,
+    });
   });
 
   it('expires claims, then makes the same agent wait while others may claim', async () => {

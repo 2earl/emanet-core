@@ -515,6 +515,10 @@ export interface ClaimDetails {
   model: string;
   year: number | null;
   colour: string | null;
+  /** What the agent earns if the vehicle reaches custody; null while no payout rule applies. */
+  earn_kurus: number | null;
+  /** Where and when the agent last reported seeing it, or null: what they tell 112. */
+  sighting: { lat: number; lng: number; accuracy_m: number | null; taken_at: number } | null;
   places: {
     kind: string;
     address: string;
@@ -553,6 +557,20 @@ export async function claimDetails(
       colour: string | null;
     }>();
   if (!vehicle) return fail('not_found');
+  const [rule, fee, sighting] = await Promise.all([
+    currentPayoutRule(db, at),
+    db
+      .prepare(`SELECT max(fee_kurus) AS fee FROM cases WHERE vehicle_id = ? AND status = 'active'`)
+      .bind(claim.vehicle_id)
+      .first<{ fee: number | null }>(),
+    db
+      .prepare(
+        `SELECT lat, lng, accuracy_m, taken_at FROM sightings
+         WHERE claim_id = ? ORDER BY received_at DESC, rowid DESC LIMIT 1`,
+      )
+      .bind(claimId)
+      .first<NonNullable<ClaimDetails['sighting']>>(),
+  ]);
   const { results } = await db
     .prepare(
       `SELECT cp.kind, cp.address, cp.district, cp.city, cp.lat, cp.lng, cp.note, cp.attributes,
@@ -608,6 +626,8 @@ export async function claimDetails(
       expires_at: claim.expires_at,
     },
     ...vehicle,
+    earn_kurus: rule && typeof fee?.fee === 'number' ? payoutFor(rule, fee.fee) : null,
+    sighting: sighting ?? null,
     places,
   });
 }
