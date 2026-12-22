@@ -951,7 +951,30 @@ export type AgentNotice =
   | { kind: 'reinstated' }
   | { kind: 'delivery_accepted'; plate: string | null }
   | { kind: 'delivery_refused'; plate: string | null; reason: string; strikes: number | null }
-  | { kind: 'payout_sent' }
+  | {
+      kind: 'payout_sent';
+      payoutId?: string | null;
+      documentKind?: 'gider_pusulasi' | 'e_smm' | 'e_fatura' | null;
+      documentNo?: string | null;
+      netKurus?: number | null;
+    }
+  | {
+      kind: 'gider_pusulasi_ready';
+      payoutId: string;
+      documentNo: string;
+      grossKurus: number;
+      withholdingKurus: number;
+      netKurus: number;
+      plate: string | null;
+    }
+  | {
+      kind: 'payout_document_needed';
+      payoutId: string;
+      documentKind: 'e_fatura' | 'e_smm';
+      taxClass: 'commercial' | 'professional' | 'company' | null;
+      netKurus: number;
+      plate: string | null;
+    }
   /** Staff ask for details or documents: one line per thing asked, in staff's words. */
   | { kind: 'requested'; items: string[]; days: number }
   /** A request is nearly out of time. */
@@ -1242,24 +1265,138 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
         },
         rows: plate(notice.plate),
       };
-    case 'payout_sent':
+    case 'payout_sent': {
+      const hasGp =
+        notice.documentKind === 'gider_pusulasi' &&
+        Boolean(notice.documentNo) &&
+        Boolean(notice.payoutId);
+      const rows: MailRow[] = [];
+      if (typeof notice.netKurus === 'number' && notice.netKurus > 0) {
+        rows.push({
+          label: tr ? 'Gönderilen net tutar' : 'Net amount sent',
+          note: lira(notice.netKurus, locale),
+        });
+      }
+      if (hasGp && notice.documentNo) {
+        rows.push(
+          { label: tr ? 'Vergi belgesi' : 'Tax document', note: 'Gider pusulası (VUK 234)' },
+          { label: tr ? 'Belge numarası' : 'Document number', note: notice.documentNo, mono: true },
+        );
+      }
       return {
         ...base,
         tone: 'good',
         badge: tr ? 'ÖDEME GÖNDERİLDİ' : 'PAYMENT SENT',
-        subject: tr ? 'Ödemeniz gönderildi' : 'Your payment was sent',
-        preview: tr
-          ? 'Bir ödemeniz kayıtlı IBAN’ınıza gönderildi.'
-          : 'A payment was sent to your registered IBAN.',
+        subject: hasGp
+          ? tr
+            ? `Ödemeniz gönderildi ve gider pusulanız hazır (${notice.documentNo ?? ''})`
+            : `Your payment was sent and your gider pusulası is ready (${notice.documentNo ?? ''})`
+          : tr
+            ? 'Ödemeniz gönderildi'
+            : 'Your payment was sent',
+        preview: hasGp
+          ? tr
+            ? `Ödemeniz kayıtlı IBAN’ınıza gönderildi. Gider pusulanız (${notice.documentNo ?? ''}) Emanet Saha’da hazır.`
+            : `Your payment was sent to your IBAN. Your gider pusulası (${notice.documentNo ?? ''}) is ready in Emanet Saha.`
+          : tr
+            ? 'Bir ödemeniz kayıtlı IBAN’ınıza gönderildi.'
+            : 'A payment was sent to your registered IBAN.',
         paragraphs: tr
           ? [
               'Bir ödemeniz kayıtlı IBAN’ınıza gönderildi. Bankanıza göre hesabınıza geçmesi bir iş günü sürebilir.',
+              ...(hasGp
+                ? [
+                    'Bu ödeme için gider pusulanız Emanet Merkez tarafından düzenlendi ve kayda alındı. Nüshanızı aşağıdaki bağlantıdan görüntüleyip yazdırabilirsiniz.',
+                  ]
+                : []),
             ]
           : [
               'A payment was sent to your registered IBAN. Depending on your bank it can take a working day to arrive.',
+              ...(hasGp
+                ? [
+                    'Your gider pusulası for this payment was prepared and archived by Emanet. You can view and print your copy using the link below.',
+                  ]
+                : []),
             ],
-        action: { label: tr ? 'Kazançlarım' : 'My earnings', url: `${saha}/earnings` },
+        ...(rows.length ? { rows } : {}),
+        action: hasGp
+          ? {
+              label: tr ? 'Gider pusulasını görüntüle' : 'View your gider pusulası',
+              url: `${saha}/earnings/${notice.payoutId ?? ''}/gider-pusulasi`,
+            }
+          : { label: tr ? 'Kazançlarım' : 'My earnings', url: `${saha}/earnings` },
       };
+    }
+    case 'gider_pusulasi_ready':
+      return {
+        ...base,
+        tone: 'brand',
+        badge: tr ? 'GİDER PUSULASI HAZIR' : 'EXPENSE VOUCHER READY',
+        subject: tr
+          ? `Gider pusulanız hazır: ${notice.documentNo}`
+          : `Your gider pusulası is ready: ${notice.documentNo}`,
+        preview: tr
+          ? `Emanet Merkez tarafından düzenlenen ${notice.documentNo} numaralı gider pusulanız görüntülemeye hazır.`
+          : `Your gider pusulası (${notice.documentNo}) prepared by Emanet is ready to view.`,
+        paragraphs: tr
+          ? [
+              'Ödemenize ait gider pusulası Emanet Merkez tarafından düzenlendi ve arşivlendi. Aşağıdaki bağlantıdan kendi nüshanızı görüntüleyebilir veya PDF olarak kaydedebilirsiniz.',
+            ]
+          : [
+              'The gider pusulası for your payment has been prepared and archived by Emanet. Open the link below to view or save your copy as PDF.',
+            ],
+        rows: [
+          ...(notice.plate ? [{ label: notice.plate, plate: true }] : []),
+          { label: tr ? 'Belge numarası' : 'Document number', note: notice.documentNo, mono: true },
+          { label: tr ? 'Brüt ücret' : 'Gross fee', note: lira(notice.grossKurus, locale) },
+          {
+            label: tr ? 'Gelir vergisi stopajı' : 'Income tax withheld',
+            note: lira(notice.withholdingKurus, locale),
+          },
+          { label: tr ? 'Net tutar' : 'Net amount', note: lira(notice.netKurus, locale) },
+        ],
+        action: {
+          label: tr ? 'Gider pusulasını aç' : 'Open gider pusulası',
+          url: `${saha}/earnings/${notice.payoutId}/gider-pusulasi`,
+        },
+      };
+    case 'payout_document_needed': {
+      const docName =
+        notice.documentKind === 'e_smm'
+          ? 'e-SMM'
+          : notice.taxClass === 'company'
+            ? 'e-Fatura'
+            : tr
+              ? 'e-Fatura veya e-Arşiv fatura'
+              : 'e-Fatura or e-Arşiv invoice';
+      return {
+        ...base,
+        tone: 'warn',
+        badge: tr ? 'BELGE BEKLENİYOR' : 'DOCUMENT NEEDED',
+        subject: tr
+          ? `Ödemeniz için ${docName} numaranızı girin`
+          : `Enter your ${docName} number for your payment`,
+        preview: tr
+          ? `Ödemeniz (${lira(notice.netKurus, locale)}) hazır. Gönderilebilmesi için ${docName} numaranızı girin.`
+          : `Your payment (${lira(notice.netKurus, locale)}) is ready. Enter your ${docName} number so we can send it.`,
+        paragraphs: tr
+          ? [
+              `Onaylanan tesliminizin kurum tahsilatı tamamlandı ve ödemeniz hazır. Ödemeyi gönderebilmemiz için 2earl adına ${docName} düzenleyip belge numarasını Emanet Saha’ya girmeniz gerekiyor.`,
+            ]
+          : [
+              `The partner’s payment for your confirmed delivery has arrived and your payout is ready. Issue ${docName} to 2earl and enter its document number in Emanet Saha so we can send the payment.`,
+            ],
+        rows: [
+          ...(notice.plate ? [{ label: notice.plate, plate: true }] : []),
+          { label: tr ? 'İstenen belge' : 'Required document', note: docName },
+          { label: tr ? 'Ödenecek net tutar' : 'Net payout', note: lira(notice.netKurus, locale) },
+        ],
+        action: {
+          label: tr ? 'Belge numarasını gir' : 'Enter document number',
+          url: `${saha}/earnings/${notice.payoutId}`,
+        },
+      };
+    }
     case 'requested':
       return {
         ...base,
@@ -1446,6 +1583,37 @@ export const maskEmail = (email: string) => {
 };
 
 // ---- To staff -----------------------------------------------------------------------------------
+
+/** For 2earl's staff: an agent entered their e-Fatura, e-Arşiv, or e-SMM number for a payout. */
+export function payoutDocumentSubmittedMail(
+  to: string,
+  info: { documentKind: 'e_fatura' | 'e_smm'; taxClass: string | null; documentNo: string },
+  url: string,
+): Mail {
+  const kindLabel =
+    info.documentKind === 'e_smm'
+      ? 'e-SMM'
+      : info.taxClass === 'company'
+        ? 'e-Fatura'
+        : 'e-Fatura / e-Arşiv';
+  return {
+    to,
+    locale: 'tr',
+    product: 'Merkez',
+    tone: 'good',
+    badge: 'ÖDEME BELGESİ GELDİ',
+    subject: `Emanet: görevli ${kindLabel} belgesini girdi (${info.documentNo})`,
+    preview: `Görevli ${info.documentNo} numaralı ${kindLabel} belgesini kaydetti; ödeme talimata hazır.`,
+    paragraphs: [
+      `Bir saha görevlisi ödemesi için ${kindLabel} belgesini Emanet Saha’dan kaydetti. Belge Emanet Merkez’e işlendi; ödemeyi Para sayfasından kontrol edip talimat verebilirsiniz.`,
+    ],
+    rows: [
+      { label: 'Belge türü', note: kindLabel },
+      { label: 'Belge numarası', note: info.documentNo, mono: true },
+    ],
+    action: { label: 'Ödemeleri aç', url },
+  };
+}
 
 /** To 2earl's staff: something failed and nobody has been told yet. Names of events, never data. */
 export function opsAlertMail(to: string, lines: string[], url: string): Mail {

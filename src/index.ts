@@ -149,6 +149,7 @@ import {
   markPayoutSent,
   orderPayout,
   payoutDocument,
+  prepareGiderPusulasi,
   recordPayoutDocument,
   recordReceipt,
   setPayoutRule,
@@ -186,6 +187,7 @@ import {
   mailer,
   maskEmail,
   maskIban,
+  payoutDocumentSubmittedMail,
   supportReplyMail,
   supportStaffMail,
   webhookDisabledMail,
@@ -1082,13 +1084,37 @@ export class FieldApi extends WorkerEntrypoint<Env> {
     payoutId: string,
     input: { number: string; date: string },
   ) {
-    return recordPayoutDocument(
+    const result = await recordPayoutDocument(
       this.env.DB,
       { kind: 'agent', id: agentId },
       payoutId,
       input,
       now(),
     );
+    if (result.ok) {
+      const row = await this.env.DB.prepare(
+        'SELECT document_kind, tax_class FROM payouts WHERE id = ?',
+      )
+        .bind(payoutId)
+        .first<{
+          document_kind: 'e_fatura' | 'e_smm' | 'gider_pusulasi' | null;
+          tax_class: string | null;
+        }>();
+      if (row && (row.document_kind === 'e_fatura' || row.document_kind === 'e_smm')) {
+        await this.send(
+          payoutDocumentSubmittedMail(
+            this.env.STAFF_EMAIL,
+            {
+              documentKind: row.document_kind,
+              taxClass: row.tax_class,
+              documentNo: result.value.document_no,
+            },
+            `${this.env.MERKEZ_ORIGIN}/money/payouts/${payoutId}/document`,
+          ),
+        );
+      }
+    }
+    return result;
   }
 
   // ---- Support desk (docs/DESIGN.md §20) ----
@@ -1666,7 +1692,39 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       source: 'manual' | 'statement' | 'bank_api';
     },
   ) {
-    return recordReceipt(this.env.DB, staffId, receipt, now());
+    const { results: beforeReady } = await this.env.DB.prepare(
+      `SELECT id FROM payouts WHERE status = 'ready' AND document_kind IN ('e_fatura', 'e_smm') AND document_no IS NULL`,
+    ).all<{ id: string }>();
+    const already = new Set(beforeReady.map((r) => r.id));
+    const result = await recordReceipt(this.env.DB, staffId, receipt, now());
+    if (result.ok) {
+      const { results: nowReady } = await this.env.DB.prepare(
+        `SELECT p.id, p.agent_id, p.document_kind, p.tax_class, p.net_kurus, v.plate
+         FROM payouts p
+         LEFT JOIN cases c ON c.id = p.case_id
+         LEFT JOIN vehicles v ON v.id = c.vehicle_id
+         WHERE p.status = 'ready' AND p.document_kind IN ('e_fatura', 'e_smm') AND p.document_no IS NULL`,
+      ).all<{
+        id: string;
+        agent_id: string;
+        document_kind: 'e_fatura' | 'e_smm';
+        tax_class: 'commercial' | 'professional' | 'company' | null;
+        net_kurus: number;
+        plate: string | null;
+      }>();
+      for (const p of nowReady) {
+        if (already.has(p.id)) continue;
+        await notifyAgent(this.env.DB, this.send, this.env.SAHA_ORIGIN, p.agent_id, {
+          kind: 'payout_document_needed',
+          payoutId: p.id,
+          documentKind: p.document_kind,
+          taxClass: p.tax_class,
+          netKurus: p.net_kurus,
+          plate: p.plate,
+        });
+      }
+    }
+    return result;
   }
 
   async orderPayout(staffId: string, payoutId: string) {
@@ -1711,15 +1769,57 @@ export class ControlApi extends WorkerEntrypoint<Env> {
     return ok({ ...rest, agent: { ...rest.agent, tckn }, issuer: await provider(this.env.DB) });
   }
 
+  /** Prepares (assigns GP number if needed) and emails the gider pusulası copy to the agent. */
+  async sendGiderPusulasi(staffId: string, payoutId: string) {
+    const at = now();
+    const prep = await prepareGiderPusulasi(this.env.DB, staffId, payoutId, at);
+    if (!prep.ok) return prep;
+    const sent = await notifyAgent(
+      this.env.DB,
+      this.send,
+      this.env.SAHA_ORIGIN,
+      prep.value.agent_id,
+      {
+        kind: 'gider_pusulasi_ready',
+        payoutId,
+        documentNo: prep.value.document_no,
+        grossKurus: prep.value.gross_kurus,
+        withholdingKurus: prep.value.withholding_kurus,
+        netKurus: prep.value.net_kurus,
+        plate: prep.value.plate,
+      },
+    );
+    await auditStatement(
+      this.env.DB,
+      at,
+      `staff:${staffId}`,
+      'payout.gider_pusulasi_mailed',
+      `payout:${payoutId}`,
+      { document_no: prep.value.document_no, sent },
+    ).run();
+    return ok({ document_no: prep.value.document_no, sent });
+  }
+
   async markPayoutSent(staffId: string, payoutId: string, bankRef: string) {
     const result = await markPayoutSent(this.env.DB, staffId, payoutId, bankRef, now());
     if (result.ok) {
-      const payout = await this.env.DB.prepare('SELECT agent_id FROM payouts WHERE id = ?')
+      const payout = await this.env.DB.prepare(
+        'SELECT agent_id, document_kind, document_no, net_kurus FROM payouts WHERE id = ?',
+      )
         .bind(payoutId)
-        .first<{ agent_id: string }>();
+        .first<{
+          agent_id: string;
+          document_kind: 'gider_pusulasi' | 'e_smm' | 'e_fatura' | null;
+          document_no: string | null;
+          net_kurus: number;
+        }>();
       if (payout) {
         await notifyAgent(this.env.DB, this.send, this.env.SAHA_ORIGIN, payout.agent_id, {
           kind: 'payout_sent',
+          payoutId,
+          documentKind: payout.document_kind,
+          documentNo: payout.document_no,
+          netKurus: payout.net_kurus,
         });
       }
     }

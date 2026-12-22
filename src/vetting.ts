@@ -125,7 +125,7 @@ export async function addDocument(
   if (!ALL_DOCUMENT_KINDS.includes(input.kind as DocumentKind)) return fail('invalid_document');
   const kind = input.kind as DocumentKind;
   const barcode = typeof input.barcode === 'string' ? input.barcode.replace(/\s/g, '') : '';
-  if (BARCODED.includes(kind) ? !BARCODE.test(barcode) : barcode !== '' && !BARCODE.test(barcode)) {
+  if (barcode !== '' && !BARCODE.test(barcode)) {
     return fail('invalid_barcode');
   }
   if (typeof input.file_ref !== 'string' || !input.file_ref || input.file_ref.length > 300) {
