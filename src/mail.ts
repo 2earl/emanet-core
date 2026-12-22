@@ -9,19 +9,37 @@ import { auditStatement } from './audit';
  */
 
 export type MailLocale = 'tr' | 'en';
+export type MailTone = 'brand' | 'good' | 'warn' | 'alert';
 
 /** A line of a list in an email: a vehicle, an error, a fact. */
 export interface MailRow {
   label: string;
-  /** Shown as a number plate. */
+  /** Shown as a Turkish number plate. */
   plate?: boolean;
+  /** Secondary value: right-aligned on key-value rows, or inline beside a plate. */
   note?: string;
+  /** Monospace rendering (for hashes, IDs, or codes). */
+  mono?: boolean;
   url?: string;
+}
+
+/** A highlighted callout block: a reason, a scheduled time, a security notice, or a key rule. */
+export interface MailCallout {
+  label?: string;
+  text: string;
+  tone?: 'neutral' | 'good' | 'warn' | 'alert';
+  mono?: boolean;
 }
 
 export interface Mail {
   to: string;
   subject: string;
+  /** Optional inbox preheader snippet; defaults to the first paragraph. */
+  preview?: string;
+  /** Visual emphasis for the header accent and badge. */
+  tone?: MailTone;
+  /** Short category pill shown above the heading (e.g. ONAYLANDI, GÜVENLİK UYARISI). */
+  badge?: string;
   paragraphs: string[];
   /** Which app the email speaks for; shown beside the name. */
   product?: 'Kurumsal' | 'Saha' | 'Merkez';
@@ -29,6 +47,8 @@ export interface Mail {
   locale?: MailLocale;
   /** A one-time code, set large. */
   code?: string;
+  /** Highlighted callout box rendered between paragraphs and rows/action. */
+  callout?: MailCallout;
   rows?: MailRow[];
   action?: { label: string; url: string };
   after?: string[];
@@ -39,15 +59,37 @@ export type Send = (mail: Mail) => Promise<boolean>;
 const SENDER = { email: 'noreply@emanet.dev', name: 'Emanet' };
 export const REPLY_TO = 'iletisim@emanet.dev';
 
-/** The apps' palette (their app.css): petrol for actions, a cool ground, vermilion for the mark. */
+/** The apps' palette (2earl Precision UI): petrol for actions, crisp cool ground, 2earl mark colors. */
 const INK = '#16212b';
 const MUTED = '#5b6875';
 const GROUND = '#eef1f4';
+const SURFACE = '#f6f8fa';
 const LINE = '#d5dbe1';
 const ACTION = '#0e4a5a';
 const MARK = '#d8421d';
-const FONT = "'Barlow','Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
+const FONT =
+  "'Barlow',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
 const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
+
+const TONE_STYLE: Record<
+  MailTone,
+  { accent: string; badgeBg: string; badgeFg: string; badgeBorder: string }
+> = {
+  brand: { accent: ACTION, badgeBg: '#e6f1f4', badgeFg: '#0e4a5a', badgeBorder: '#b8d7df' },
+  good: { accent: '#147d54', badgeBg: '#e6f4ee', badgeFg: '#0f5c3e', badgeBorder: '#b6dfc9' },
+  warn: { accent: '#b45309', badgeBg: '#fef3e2', badgeFg: '#8a3d06', badgeBorder: '#f3d2a2' },
+  alert: { accent: '#c8141b', badgeBg: '#fdecec', badgeFg: '#9e1015', badgeBorder: '#f4bcbc' },
+};
+
+const CALLOUT_STYLE: Record<
+  NonNullable<MailCallout['tone']>,
+  { bg: string; border: string; accent: string; labelFg: string }
+> = {
+  neutral: { bg: SURFACE, border: LINE, accent: ACTION, labelFg: MUTED },
+  good: { bg: '#f0faf5', border: '#c4e6d4', accent: '#147d54', labelFg: '#0f5c3e' },
+  warn: { bg: '#fff9ef', border: '#f2d9ad', accent: '#b45309', labelFg: '#8a3d06' },
+  alert: { bg: '#fef2f2', border: '#f4c4c4', accent: '#c8141b', labelFg: '#9e1015' },
+};
 
 const FRAME = {
   tr: {
@@ -75,9 +117,15 @@ const rowText = (row: MailRow) =>
 
 export function text(mail: Mail): string {
   const frame = FRAME[mail.locale ?? 'tr'];
+  const calloutLine = mail.callout
+    ? mail.callout.label
+      ? `${mail.callout.label}: ${mail.callout.text}`
+      : mail.callout.text
+    : null;
   return [
     ...mail.paragraphs,
     ...(mail.code ? [`${frame.code}: ${mail.code}`] : []),
+    ...(calloutLine ? [calloutLine] : []),
     ...(mail.rows?.length ? [mail.rows.map(rowText).join('\n')] : []),
     ...(mail.action ? [`${mail.action.label}: ${mail.action.url}`] : []),
     ...(mail.after ?? []),
@@ -85,46 +133,137 @@ export function text(mail: Mail): string {
   ].join('\n\n');
 }
 
+/** Four-colour brand stripe matching 2earl's visual identity. */
+function brandStripe(): string {
+  const cell = (color: string) =>
+    `<td height="4" style="height:4px;line-height:4px;font-size:0;background:${color}">&nbsp;</td>`;
+  return (
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse">' +
+    `<tr>${cell('#ed1c24')}${cell('#f15a24')}${cell('#f7931e')}${cell('#fbb03b')}</tr></table>`
+  );
+}
+
 /**
- * The HTML part: tables and inline styles, because that is what mail programs render. The same
- * card, plate and petrol button as the apps. No image is fetched: the mark is a drawn square.
+ * The HTML part: tables and inline styles for universal client rendering (Apple Mail, Gmail,
+ * Outlook), dark-mode media queries, semantic tone badges, callouts, Turkish plate chips, and
+ * key-value tables. Zero remote images, zero tracking.
  */
 export function html(mail: Mail): string {
   const locale = mail.locale ?? 'tr';
   const frame = FRAME[locale];
+  const tone = TONE_STYLE[mail.tone ?? 'brand'];
   const p = (t: string) =>
-    `<p style="margin:0 0 16px;font-size:16px;line-height:1.55;color:${INK}">${esc(t)}</p>`;
+    `<p class="fg" style="margin:0 0 15px;font-size:15px;line-height:1.6;color:${INK}">${esc(t)}</p>`;
   const small = (t: string) =>
-    `<p style="margin:0 0 10px;font-size:13px;line-height:1.5;color:${MUTED}">${esc(t)}</p>`;
-  const code = mail.code
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:4px 0 20px"><tr><td align="center" style="background:${GROUND};border:1px solid ${LINE};border-radius:10px;padding:18px 12px;font-family:${MONO};font-size:32px;font-weight:700;letter-spacing:8px;color:${INK}">${esc(mail.code)}</td></tr></table>`
+    `<p class="muted" style="margin:0 0 9px;font-size:13px;line-height:1.55;color:${MUTED}">${esc(t)}</p>`;
+
+  const badge = mail.badge
+    ? `<p style="margin:0 0 12px"><span class="badge" style="display:inline-block;padding:4px 10px;border-radius:999px;background:${tone.badgeBg};border:1px solid ${tone.badgeBorder};font-family:${FONT};font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:${tone.badgeFg}">${esc(mail.badge)}</span></p>`
     : '';
+
+  const code = mail.code
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:6px 0 22px"><tr><td align="center" class="surface rule" style="background:${SURFACE};border:1px solid ${LINE};border-radius:10px;padding:18px 14px;font-family:${MONO};font-size:32px;font-weight:700;letter-spacing:8px;color:${INK}">${esc(mail.code)}</td></tr></table>`
+    : '';
+
+  const callout = mail.callout
+    ? (() => {
+        const cs = CALLOUT_STYLE[mail.callout.tone ?? 'neutral'];
+        const labelHtml = mail.callout.label
+          ? `<div style="margin:0 0 4px;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:${cs.labelFg}">${esc(mail.callout.label)}</div>`
+          : '';
+        const textStyle = mail.callout.mono
+          ? `font-family:${MONO};font-size:14px;font-weight:600;word-break:break-all;color:${INK}`
+          : `font-size:15px;font-weight:600;line-height:1.5;color:${INK}`;
+        return `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:6px 0 20px;border-collapse:separate"><tr><td class="callout" style="background:${cs.bg};border:1px solid ${cs.border};border-left:4px solid ${cs.accent};border-radius:8px;padding:14px 16px">${labelHtml}<div class="fg" style="${textStyle}">${esc(mail.callout.text)}</div></td></tr></table>`;
+      })()
+    : '';
+
   const rows = mail.rows?.length
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:4px 0 20px;border:1px solid ${LINE};border-radius:10px;border-collapse:separate">${mail.rows
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="surface rule" style="margin:6px 0 22px;background:${SURFACE};border:1px solid ${LINE};border-radius:10px;border-collapse:separate;overflow:hidden">${mail.rows
         .map((row, index) => {
-          const label = row.plate
-            ? `<span style="display:inline-block;border:2px solid ${INK};border-left:10px solid #0b3d91;border-radius:5px;padding:2px 8px;font-family:${MONO};font-size:15px;font-weight:700;letter-spacing:1px;color:${INK};background:#ffffff">${esc(row.label)}</span>`
-            : `<span style="font-size:15px;font-weight:600;color:${INK}">${esc(row.label)}</span>`;
-          const note = row.note
-            ? `<span style="font-size:14px;color:${MUTED}"> &nbsp;${esc(row.note)}</span>`
-            : '';
+          const border = index ? `;border-top:1px solid ${LINE}` : '';
+          if (row.plate) {
+            const plateSpan = `<span class="plate" style="display:inline-block;border:2px solid ${INK};border-left:10px solid #0b3d91;border-radius:5px;padding:2px 9px;font-family:${MONO};font-size:14px;font-weight:700;letter-spacing:1px;color:${INK};background:#ffffff">${esc(row.label)}</span>`;
+            const note = row.note
+              ? `<span class="muted" style="font-size:13px;color:${MUTED}"> &nbsp;${esc(row.note)}</span>`
+              : '';
+            const link = row.url
+              ? `<td align="right" style="padding:12px 14px;white-space:nowrap${border}"><a href="${esc(row.url)}" class="link" style="display:inline-block;padding:5px 10px;border-radius:6px;border:1px solid ${LINE};font-size:13px;font-weight:600;color:${ACTION};text-decoration:none;background:#ffffff">${locale === 'tr' ? 'Aç →' : 'Open →'}</a></td>`
+              : '';
+            return `<tr><td style="padding:12px 14px${border}">${plateSpan}${note}</td>${link}</tr>`;
+          }
+          // Key-value row (label on left, note value right-aligned) when note is present and no URL.
+          if (row.note !== undefined && row.note !== '' && !row.url) {
+            const valStyle = row.mono
+              ? `font-family:${MONO};font-size:13px;font-weight:600;word-break:break-all;color:${INK}`
+              : `font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;color:${INK}`;
+            return `<tr><td class="muted" style="padding:11px 14px;font-size:14px;color:${MUTED}${border}">${esc(row.label)}</td><td align="right" class="fg" style="padding:11px 14px;${valStyle}${border}">${esc(row.note)}</td></tr>`;
+          }
+          const labelStyle = row.mono
+            ? `font-family:${MONO};font-size:12px;font-weight:600;word-break:break-all;color:${INK}`
+            : `font-size:14px;font-weight:600;color:${INK}`;
           const link = row.url
-            ? `<td align="right" style="padding:12px 14px;white-space:nowrap${index ? `;border-top:1px solid ${LINE}` : ''}"><a href="${esc(row.url)}" style="font-size:14px;font-weight:600;color:${ACTION};text-decoration:underline">${locale === 'tr' ? 'Aç' : 'Open'}</a></td>`
+            ? `<td align="right" style="padding:11px 14px;white-space:nowrap${border}"><a href="${esc(row.url)}" class="link" style="font-size:13px;font-weight:600;color:${ACTION};text-decoration:underline">${locale === 'tr' ? 'Aç' : 'Open'}</a></td>`
             : '';
-          return `<tr><td style="padding:12px 14px${index ? `;border-top:1px solid ${LINE}` : ''}">${label}${note}</td>${link}</tr>`;
+          return `<tr><td class="fg" style="padding:11px 14px;${labelStyle}${border}">${esc(row.label)}</td>${link}</tr>`;
         })
         .join('')}</table>`
     : '';
+
   const button = mail.action
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 18px"><tr><td style="background:${ACTION};border-radius:8px"><a href="${esc(mail.action.url)}" style="display:inline-block;padding:13px 22px;font-family:${FONT};font-size:16px;font-weight:600;color:#ffffff;text-decoration:none">${esc(mail.action.label)}</a></td></tr></table><p style="margin:0 0 18px;font-size:12px;line-height:1.5;color:${MUTED}">${frame.link}<br><span style="word-break:break-all;color:${ACTION}">${esc(mail.action.url)}</span></p>`
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 18px"><tr><td bgcolor="${ACTION}" style="background:${ACTION};border-radius:8px"><a href="${esc(mail.action.url)}" style="display:inline-block;padding:13px 24px;font-family:${FONT};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px">${esc(mail.action.label)}</a></td></tr></table><p class="muted" style="margin:0 0 18px;font-size:12px;line-height:1.5;color:${MUTED}">${frame.link}<br><a href="${esc(mail.action.url)}" class="link" style="word-break:break-all;color:${ACTION};text-decoration:underline">${esc(mail.action.url)}</a></p>`
     : '';
+
   const after = mail.after?.length
-    ? `<div style="border-top:1px solid ${LINE};margin-top:8px;padding-top:16px">${mail.after.map(small).join('')}</div>`
+    ? `<div class="rule-top" style="border-top:1px solid ${LINE};margin-top:10px;padding-top:16px">${mail.after.map(small).join('')}</div>`
     : '';
+
   const product = mail.product
-    ? `<span style="font-weight:500;color:${MUTED}"> ${mail.product}</span>`
+    ? `<span class="product-pill" style="display:inline-block;margin-left:8px;vertical-align:middle;padding:2px 8px;border-radius:999px;background:#e4e9ee;font-family:${FONT};font-size:12px;font-weight:600;color:${MUTED}">${mail.product}</span>`
     : '';
-  return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(mail.subject)}</title></head><body style="margin:0;padding:0;background:${GROUND};font-family:${FONT};color:${INK}"><div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(mail.paragraphs[0] ?? '')}</div><table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:${GROUND}"><tr><td align="center" style="padding:28px 12px"><table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:580px"><tr><td style="padding:0 4px 14px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="width:26px;height:26px;background:${MARK};border-radius:7px;font-size:0;line-height:0">&nbsp;</td><td style="padding-left:10px;font-family:${FONT};font-size:19px;font-weight:700;color:${INK}">Emanet${product}</td></tr></table></td></tr><tr><td style="background:#ffffff;border:1px solid ${LINE};border-top:4px solid ${ACTION};border-radius:12px;padding:28px 28px 20px"><h1 style="margin:0 0 18px;font-family:${FONT};font-size:21px;line-height:1.3;font-weight:700;color:${INK}">${esc(mail.subject)}</h1>${mail.paragraphs.map(p).join('')}${code}${rows}${button}${after}</td></tr><tr><td style="padding:16px 4px 0;font-size:12px;line-height:1.6;color:${MUTED}">${frame.about}<br><a href="https://emanet.dev" style="color:${MUTED}">emanet.dev</a> · <a href="https://emanet.dev/gizlilik" style="color:${MUTED}">${frame.privacy}</a> · <a href="mailto:${REPLY_TO}" style="color:${MUTED}">${frame.contact}</a></td></tr></table></td></tr></table></body></html>`;
+
+  const preheader = mail.preview ?? mail.paragraphs[0] ?? mail.subject;
+  const topAccent =
+    mail.tone && mail.tone !== 'brand'
+      ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse"><tr><td height="4" style="height:4px;line-height:4px;font-size:0;background:${tone.accent}">&nbsp;</td></tr></table>`
+      : brandStripe();
+
+  return (
+    `<!doctype html><html lang="${locale}"><head><meta charset="utf-8">` +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">' +
+    `<title>${esc(mail.subject)}</title>` +
+    '<style>' +
+    '@media (prefers-color-scheme:dark){' +
+    '.bg{background:#0f1419!important}' +
+    '.card{background:#182028!important;border-color:#2a3642!important}' +
+    '.surface{background:#121920!important;border-color:#2a3642!important}' +
+    '.fg{color:#eef2f6!important}' +
+    '.muted{color:#9aa8b6!important}' +
+    '.link{color:#67c4d6!important}' +
+    '.rule,.rule-top{border-color:#2a3642!important}' +
+    '.product-pill{background:#23303d!important;color:#c2ced9!important}' +
+    '.callout{background:#121920!important;border-color:#2a3642!important}' +
+    '.badge{background:#23303d!important;border-color:#334454!important;color:#e4edf5!important}' +
+    '.plate{background:#10171f!important;border-color:#d5dbe1!important;color:#eef2f6!important}' +
+    '}' +
+    '@media (max-width:600px){.card-body{padding:22px 18px 16px!important}}' +
+    '</style></head>' +
+    `<body class="bg" style="margin:0;padding:0;background:${GROUND};font-family:${FONT};color:${INK};-webkit-text-size-adjust:100%">` +
+    `<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all">${esc(preheader)}${'&#8199;&#847;'.repeat(40)}</div>` +
+    `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="bg" style="background:${GROUND}"><tr><td align="center" style="padding:28px 12px 32px">` +
+    '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:580px">' +
+    '<tr><td style="padding:0 4px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr>' +
+    `<td valign="middle" style="width:26px;height:26px;background:${MARK};border-radius:7px;font-size:0;line-height:0">&nbsp;</td>` +
+    `<td valign="middle" class="fg" style="padding-left:10px;font-family:${FONT};font-size:19px;font-weight:700;letter-spacing:-0.01em;color:${INK}">Emanet${product}</td>` +
+    '</tr></table></td></tr>' +
+    `<tr><td class="card" style="background:#ffffff;border:1px solid ${LINE};border-radius:12px;overflow:hidden;padding:0">` +
+    topAccent +
+    `<div class="card-body" style="padding:28px 28px 20px">${badge}<h1 class="fg" style="margin:0 0 16px;font-family:${FONT};font-size:21px;line-height:1.3;font-weight:700;letter-spacing:-0.01em;color:${INK}">${esc(mail.subject)}</h1>${mail.paragraphs.map(p).join('')}${code}${callout}${rows}${button}${after}</div>` +
+    '</td></tr>' +
+    `<tr><td class="muted" style="padding:18px 4px 0;font-size:12px;line-height:1.65;color:${MUTED}">${frame.about}<br><a href="https://emanet.dev" class="muted" style="color:${MUTED};text-decoration:underline">emanet.dev</a> &nbsp;·&nbsp; <a href="https://emanet.dev/gizlilik" class="muted" style="color:${MUTED};text-decoration:underline">${frame.privacy}</a> &nbsp;·&nbsp; <a href="mailto:${REPLY_TO}" class="muted" style="color:${MUTED};text-decoration:underline">${frame.contact}</a></td></tr>` +
+    '</table></td></tr></table></body></html>'
+  );
 }
 
 /**
@@ -245,11 +384,17 @@ export function invitationMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: reminder ? 'warn' : 'brand',
+        badge: reminder ? 'HATIRLATMA' : 'DAVET',
         subject: `${reminder ? 'Hatırlatma: ' : ''}${company} için Emanet daveti`,
         paragraphs: [
           `Sayın ${contactName},`,
           `2earl, ${company} kurumunu Emanet’e davet ediyor. Emanet, yakalama şerhli araçlarınızı doğrulanmış saha ajanlarıyla bulur, kolluğa bildirir ve yediemine teslim belgelerini size sunar; yalnızca yediemine ulaşan araçlar için ücret ödersiniz.`,
           'Başlamak için bağlantıyı açın, 2earl hesabınızla (bu e-posta adresiyle) giriş yapın, kurum bilgilerinizi girin ve sözleşmeyi inceleyip onaylayın.',
+        ],
+        rows: [
+          { label: 'Kurum', note: company },
+          { label: 'Son geçerlilik', note: until },
         ],
         action: { label: 'Davete git', url },
         after: [
@@ -261,11 +406,17 @@ export function invitationMail(
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: reminder ? 'warn' : 'brand',
+        badge: reminder ? 'REMINDER' : 'INVITATION',
         subject: `${reminder ? 'Reminder: ' : ''}Emanet invitation for ${company}`,
         paragraphs: [
           `Dear ${contactName},`,
           `2earl invites ${company} to Emanet. Emanet finds your vehicles that carry seizure orders with verified field agents, reports them to the police and gives you the custodian’s documents; you pay only for vehicles that reach custody.`,
           'To start, open the link, sign in with your 2earl account (with this email address), enter your company’s details, and review and accept the agreement.',
+        ],
+        rows: [
+          { label: 'Company', note: company },
+          { label: 'Valid until', note: until },
         ],
         action: { label: 'Open the invitation', url },
         after: [
@@ -281,9 +432,15 @@ export function approvedMail(locale: MailLocale, to: string, company: string, ur
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'good',
+        badge: 'HESAP ETKİN',
         subject: `${company} Emanet’te etkin`,
         paragraphs: [
           `${company} için Emanet hesabı onaylandı. Artık araçlarınızı form, CSV veya API ile ekleyebilir, ekip arkadaşlarınızı davet edebilir ve bildirim adreslerinizi tanımlayabilirsiniz.`,
+        ],
+        rows: [
+          { label: 'Araç ekleme', note: 'Form, CSV veya REST API' },
+          { label: 'Bildirimler', note: 'E-posta ve imzalı webhook’lar' },
         ],
         action: { label: 'Emanet Kurumsal’a git', url },
         after: ['Sorularınız için bu e-postayı yanıtlayabilirsiniz.'],
@@ -292,9 +449,15 @@ export function approvedMail(locale: MailLocale, to: string, company: string, ur
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'good',
+        badge: 'ACCOUNT ACTIVE',
         subject: `${company} is active on Emanet`,
         paragraphs: [
           `Emanet is now active for ${company}. You can add your vehicles by form, CSV or API, invite your colleagues and set up your webhooks.`,
+        ],
+        rows: [
+          { label: 'Add vehicles', note: 'Form, CSV or REST API' },
+          { label: 'Notifications', note: 'Email and signed webhooks' },
         ],
         action: { label: 'Go to Emanet Kurumsal', url },
         after: ['Reply to this email with any questions.'],
@@ -312,23 +475,23 @@ export function rejectedMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'alert',
+        badge: 'BAŞVURU SONUCU',
         subject: `${company} için Emanet başvurusu`,
-        paragraphs: [
-          `${company} için Emanet başvurusunu şu anda onaylayamıyoruz.`,
-          `Neden: ${reason}`,
-          'Sorularınız için bu e-postayı yanıtlayabilirsiniz.',
-        ],
+        paragraphs: [`${company} için Emanet başvurusunu şu anda onaylayamıyoruz.`],
+        callout: { label: 'Gerekçe', text: reason, tone: 'alert' },
+        after: ['Sorularınız için bu e-postayı yanıtlayabilirsiniz.'],
       }
     : {
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'alert',
+        badge: 'APPLICATION DECISION',
         subject: `Emanet application for ${company}`,
-        paragraphs: [
-          `We can’t approve the Emanet application for ${company} at the moment.`,
-          `Reason: ${reason}`,
-          'Reply to this email with any questions.',
-        ],
+        paragraphs: [`We can’t approve the Emanet application for ${company} at the moment.`],
+        callout: { label: 'Reason', text: reason, tone: 'alert' },
+        after: ['Reply to this email with any questions.'],
       };
 }
 
@@ -346,11 +509,15 @@ export function receiptMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'good',
+        badge: 'SÖZLEŞME KAYDI',
         subject: `${company}: Emanet sözleşmesi onaylandı`,
         paragraphs: [
           `${company} adına Emanet Hizmet Sözleşmesi’ni onayladınız. 2earl kurum bilgilerinizi ve belgelerinizi inceleyip hesabınızı etkinleştirdiğinde size yeniden yazacağız.`,
-          `Sözleşme sürümü: ${version}`,
-          `Metnin SHA-256 özeti: ${sha256}`,
+        ],
+        rows: [
+          { label: 'Sözleşme sürümü', note: version },
+          { label: 'SHA-256 özeti', note: sha256, mono: true },
         ],
         action: { label: 'Onaylanan metni gör', url },
         after: ['Bu onayı siz vermediyseniz hemen bu e-postayı yanıtlayın.'],
@@ -359,11 +526,15 @@ export function receiptMail(
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'good',
+        badge: 'AGREEMENT RECORD',
         subject: `${company}: Emanet agreement accepted`,
         paragraphs: [
           `You accepted the Emanet service agreement for ${company}. We’ll write again once 2earl has checked your details and documents and activated your account.`,
-          `Agreement version: ${version}`,
-          `SHA-256 of the text: ${sha256}`,
+        ],
+        rows: [
+          { label: 'Agreement version', note: version },
+          { label: 'SHA-256 digest', note: sha256, mono: true },
         ],
         action: { label: 'See the accepted text', url },
         after: ['If you didn’t give this acceptance, reply to this email at once.'],
@@ -383,22 +554,28 @@ export function returnedMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'warn',
+        badge: 'DÜZELTME GEREKİYOR',
         subject: `${company}: Emanet başvurusunda düzeltme gerekiyor`,
         paragraphs: [
-          `${company} için Emanet başvurusunda bir düzeltme gerekiyor: ${reason}`,
+          `${company} için Emanet başvurusunda bir düzeltme gerekiyor.`,
           'Bilgileri düzelttikten sonra sözleşmeyi yeniden onaylamanız gerekir; önceki onay geçersiz sayılmıştır.',
         ],
+        callout: { label: 'İstenen düzeltme', text: reason, tone: 'warn' },
         action: { label: 'Başvuruya git', url },
       }
     : {
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'warn',
+        badge: 'CHANGES REQUESTED',
         subject: `${company}: your Emanet application needs a change`,
         paragraphs: [
-          `Your Emanet application for ${company} needs a change: ${reason}`,
+          `Your Emanet application for ${company} needs a change.`,
           'Once you’ve made it, accept the agreement again; the earlier acceptance no longer counts.',
         ],
+        callout: { label: 'Requested change', text: reason, tone: 'warn' },
         action: { label: 'Open the application', url },
       };
 }
@@ -422,6 +599,8 @@ export function agreementReadyMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'ONAYA HAZIR',
         subject: `${company}: Emanet sözleşmesi onaya hazır`,
         paragraphs: [
           '2earl sözleşmedeki kendi bilgilerini tamamladı. Emanet Hizmet Sözleşmesi’ni artık okuyup onaylayabilirsiniz.',
@@ -432,6 +611,8 @@ export function agreementReadyMail(
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'READY TO ACCEPT',
         subject: `${company}: the Emanet agreement is ready to accept`,
         paragraphs: [
           '2earl has completed its own details in the agreement. You can read and accept the Emanet service agreement now.',
@@ -453,22 +634,38 @@ export function webhookDisabledMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'alert',
+        badge: 'WEBHOOK KAPATILDI',
         subject: `${company}: Emanet webhook’u kapatıldı`,
         paragraphs: [
           `${host} adresindeki webhook’unuz art arda başarısız olduğu için kapatıldı. Yeni olaylar bu adrese gönderilmiyor.`,
-          'Adresinizin yanıt verdiğini kontrol edin, ardından webhook’u Emanet Kurumsal’dan yeniden açın. Bu sürede olaylara API üzerinden (GET /api/v1/events) erişebilirsiniz.',
+          'Adresinizin yanıt verdiğini kontrol edin, ardından webhook’u Emanet Kurumsal’dan yeniden açın.',
         ],
+        callout: {
+          label: 'Yedek API erişimi',
+          text: 'GET /api/v1/events',
+          tone: 'warn',
+          mono: true,
+        },
         action: { label: 'Webhook’ları aç', url },
       }
     : {
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'alert',
+        badge: 'WEBHOOK DISABLED',
         subject: `${company}: an Emanet webhook was switched off`,
         paragraphs: [
           `Your webhook at ${host} failed repeatedly and was switched off. New events are not being sent to it.`,
-          'Check that your endpoint answers, then switch the webhook back on in Emanet Kurumsal. Meanwhile the events are available from the API (GET /api/v1/events).',
+          'Check that your endpoint answers, then switch the webhook back on in Emanet Kurumsal.',
         ],
+        callout: {
+          label: 'Fallback API access',
+          text: 'GET /api/v1/events',
+          tone: 'warn',
+          mono: true,
+        },
         action: { label: 'Open webhooks', url },
       };
 }
@@ -479,6 +676,8 @@ export function signedMail(to: string, company: string, url: string): Mail {
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: 'brand',
+    badge: 'ONAY BEKLİYOR',
     subject: `Emanet: ${company} sözleşmeyi onayladı`,
     paragraphs: [
       `${company} Emanet Hizmet Sözleşmesi’ni onayladı. Bilgilerini ve belgelerini kontrol edin, ardından Emanet Merkez’de onaylayın, düzeltme isteyin ya da reddedin.`,
@@ -509,6 +708,8 @@ export function deliveredMail(
         to,
         locale,
         product: 'Kurumsal',
+        tone: 'good',
+        badge: 'YEDİEMİNE TESLİM',
         subject: one
           ? `${company}: ${vehicles[0]?.plate ?? ''} yedieminde`
           : `${company}: ${String(vehicles.length)} araç yedieminde`,
@@ -524,6 +725,8 @@ export function deliveredMail(
         to,
         locale,
         product: 'Kurumsal',
+        tone: 'good',
+        badge: 'IN CUSTODY',
         subject: one
           ? `${company}: ${vehicles[0]?.plate ?? ''} is in custody`
           : `${company}: ${String(vehicles.length)} vehicles in custody`,
@@ -614,6 +817,8 @@ export function monthlyReportMail(
         to,
         locale,
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'AYLIK RAPOR',
         subject: `${company}: ${name} raporu`,
         paragraphs: [`${name} ayında Emanet’te dosyalarınız:`],
         rows,
@@ -632,6 +837,8 @@ export function monthlyReportMail(
         to,
         locale,
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'MONTHLY REPORT',
         subject: `${company}: report for ${name}`,
         paragraphs: [`Your cases on Emanet in ${name}:`],
         rows,
@@ -658,15 +865,22 @@ export function expiringMail(
   url: string,
   days = 3,
 ): Mail {
+  const firstDay = turkeyDay(first, locale);
   return locale === 'tr'
     ? {
         to,
         locale,
         product: 'Kurumsal',
+        tone: 'warn',
+        badge: 'SÜRE UYARISI',
         subject: `${company}: ${String(count)} dosyanın süresi doluyor`,
         paragraphs: [
-          `${String(count)} dosyanın süresi ${String(days)} gün içinde doluyor; ilki ${turkeyDay(first, locale)}. Süresi dolan dosyada saha görevlileri aramayı bırakır.`,
+          `${String(count)} dosyanın süresi ${String(days)} gün içinde doluyor; ilki ${firstDay}. Süresi dolan dosyada saha görevlileri aramayı bırakır.`,
           'Yakalama şerhi hâlâ geçerli olanları Genel bakış sayfasında tek seferde onaylayabilirsiniz.',
+        ],
+        rows: [
+          { label: 'Süresi dolacak dosya', note: String(count) },
+          { label: 'İlk bitiş tarihi', note: firstDay },
         ],
         action: { label: 'Dosyaları onayla', url },
         after: [NOTICE_WHY.tr],
@@ -675,10 +889,16 @@ export function expiringMail(
         to,
         locale,
         product: 'Kurumsal',
+        tone: 'warn',
+        badge: 'EXPIRING SOON',
         subject: `${company}: ${String(count)} cases are about to expire`,
         paragraphs: [
-          `${String(count)} cases expire within ${String(days)} days, the first on ${turkeyDay(first, locale)}. Agents stop looking when a case expires.`,
+          `${String(count)} cases expire within ${String(days)} days, the first on ${firstDay}. Agents stop looking when a case expires.`,
           'Confirm the ones whose seizure order still stands, all at once, on the Overview page.',
+        ],
+        rows: [
+          { label: 'Cases expiring', note: String(count) },
+          { label: 'First expiry date', note: firstDay },
         ],
         action: { label: 'Confirm cases', url },
         after: [NOTICE_WHY.en],
@@ -694,6 +914,8 @@ export function emailCodeMail(locale: MailLocale, to: string, code: string, minu
         to,
         locale,
         product: 'Saha',
+        tone: 'brand',
+        badge: 'DOĞRULAMA KODU',
         subject: `Emanet Saha doğrulama kodunuz: ${code}`,
         paragraphs: ['Emanet Saha başvurunuz için e-posta adresinizi bu kodla doğrulayın.'],
         code,
@@ -705,6 +927,8 @@ export function emailCodeMail(locale: MailLocale, to: string, code: string, minu
         to,
         locale,
         product: 'Saha',
+        tone: 'brand',
+        badge: 'VERIFICATION CODE',
         subject: `Your Emanet Saha code: ${code}`,
         paragraphs: ['Confirm your email address for your Emanet Saha application with this code.'],
         code,
@@ -753,7 +977,12 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
     case 'received':
       return {
         ...base,
+        tone: 'brand',
+        badge: tr ? 'BAŞVURU ALINDI' : 'APPLICATION RECEIVED',
         subject: tr ? 'Emanet Saha başvurunuz alındı' : 'We have your Emanet Saha application',
+        preview: tr
+          ? `Belgeleriniz doğrulandıktan sonra ${String(notice.days)} gün içinde görüntülü görüşme saati öneririz.`
+          : `We will propose a video call time within ${String(notice.days)} days after verifying your documents.`,
         paragraphs: tr
           ? [
               'Başvurunuz bize ulaştı. Önce e-Devlet belgelerinizi doğrularız; ardından kısa bir görüntülü görüşme için size bir saat öneririz.',
@@ -769,6 +998,14 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
       const when = callTime(notice.at, locale);
       return {
         ...base,
+        tone: notice.reminder ? 'warn' : 'brand',
+        badge: notice.reminder
+          ? tr
+            ? 'HATIRLATMA'
+            : 'REMINDER'
+          : tr
+            ? 'GÖRÜNTÜLÜ GÖRÜŞME'
+            : 'VIDEO CALL',
         subject: notice.reminder
           ? tr
             ? `Görüşme saatini yanıtlamanızı bekliyoruz: ${when}`
@@ -776,6 +1013,9 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
           : tr
             ? `Emanet Saha görüntülü görüşmeniz: ${when}`
             : `Your Emanet Saha video call: ${when}`,
+        preview: tr
+          ? `Önerilen görüşme saati: ${when}. Emanet Saha’dan onaylayın veya başka bir saat isteyin.`
+          : `Proposed call time: ${when}. Confirm it or request another time in Emanet Saha.`,
         paragraphs: tr
           ? [
               notice.reminder
@@ -783,7 +1023,6 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
                 : notice.rebooked
                   ? 'Görüntülü görüşmeniz için yeni bir saat önerdik:'
                   : 'Belgeleriniz doğrulandı. Görüntülü görüşmeniz için bir saat önerdik:',
-              when,
               'Uygunsa Emanet Saha’da onaylayın; uymuyorsa size uyan zamanı yazarak başka bir saat isteyin. Görüşmede T.C. kimlik kartınızı ve bankanızın uygulamasını hazır bulundurun.',
             ]
           : [
@@ -792,9 +1031,13 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
                 : notice.rebooked
                   ? 'We have proposed a new time for your video call:'
                   : 'Your documents are verified. We have proposed a time for your video call:',
-              when,
               'If it suits you, confirm it in Emanet Saha; if not, ask for another time and say when suits you. Have your Turkish ID card and your bank’s app ready for the call.',
             ],
+        callout: {
+          label: tr ? 'Önerilen görüşme saati' : 'Proposed call time',
+          text: when,
+          tone: notice.reminder ? 'warn' : 'neutral',
+        },
         action: { label: tr ? 'Saati yanıtla' : 'Answer the time', url: `${saha}/status` },
       };
     }
@@ -802,55 +1045,81 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
       const when = callTime(notice.at, locale);
       return {
         ...base,
+        tone: 'warn',
+        badge: tr ? 'HATIRLATMA' : 'REMINDER',
         subject: tr
           ? `Hatırlatma: görüntülü görüşmeniz ${when}`
           : `Reminder: your video call ${when}`,
+        preview: tr
+          ? `Onayladığınız görüntülü görüşme yaklaşıyor: ${when}.`
+          : `Your confirmed video call is coming up: ${when}.`,
         paragraphs: tr
           ? [
               'Onayladığınız görüntülü görüşme yaklaşıyor:',
-              when,
               'T.C. kimlik kartınızı ve bankanızın uygulamasını hazır bulundurun; sessiz, aydınlık bir yerde olun. Bu saat artık uymuyorsa Emanet Saha’dan başka bir saat isteyin.',
             ]
           : [
               'The video call you confirmed is coming up:',
-              when,
               'Have your Turkish ID card and your bank’s app ready, in a quiet, well-lit place. If the time no longer suits you, ask for another in Emanet Saha.',
             ],
+        callout: {
+          label: tr ? 'Görüşme saati' : 'Call time',
+          text: when,
+          tone: 'warn',
+        },
         action: { label: tr ? 'Başvurumu gör' : 'See my application', url: `${saha}/status` },
       };
     }
     case 'approved':
       return {
         ...base,
+        tone: 'good',
+        badge: tr ? 'HESAP ETKİN' : 'ACCOUNT ACTIVE',
         subject: tr ? 'Emanet Saha hesabınız etkin' : 'Your Emanet Saha account is active',
+        preview: tr
+          ? 'Kimliğiniz doğrulandı. Artık şehrinizdeki araçları görebilir ve üstlenebilirsiniz.'
+          : 'Your identity is confirmed. You can now see and claim vehicles in your city.',
         paragraphs: tr
           ? [
               'Kimliğiniz doğrulandı ve hesabınız etkinleştirildi. Artık şehrinizdeki araçları görebilir ve üstlenebilirsiniz.',
-              'Kural değişmez: araca dokunmazsınız, kimseyle borç konuşmazsınız; aracı görünce fotoğraflar ve 112’yi ararsınız.',
             ]
           : [
               'Your identity is confirmed and your account is active. You can now see and claim vehicles in your city.',
-              'The rule doesn’t change: you never touch the vehicle or discuss the debt; when you see it, you photograph it and call 112.',
             ],
+        callout: {
+          label: tr ? 'Temel kural' : 'Core rule',
+          text: tr
+            ? 'Kural değişmez: araca dokunmazsınız, kimseyle borç konuşmazsınız; aracı görünce fotoğraflar ve 112’yi ararsınız.'
+            : 'The rule doesn’t change: you never touch the vehicle or discuss the debt; when you see it, you photograph it and call 112.',
+          tone: 'good',
+        },
         action: { label: tr ? 'Araçları gör' : 'See vehicles', url: `${saha}/` },
       };
     case 'returned':
       return {
         ...base,
+        tone: 'warn',
+        badge: tr ? 'DÜZELTME GEREKİYOR' : 'CHANGES REQUESTED',
         subject: tr
           ? 'Emanet Saha başvurunuzda düzeltme gerekiyor'
           : 'Your Emanet Saha application needs a change',
+        preview: tr
+          ? 'Başvurunuzda devam edebilmemiz için küçük bir düzeltme gerekiyor.'
+          : 'Your application needs a change before we can continue.',
         paragraphs: tr
           ? [
               'Başvurunuzu inceledik; devam edebilmemiz için bir düzeltme gerekiyor:',
-              notice.reason,
               'Bilgilerinizi düzeltip başvurunuzu yeniden gönderebilirsiniz.',
             ]
           : [
               'We looked at your application and need one thing changed before we can go on:',
-              notice.reason,
               'Correct your details and send the application again.',
             ],
+        callout: {
+          label: tr ? 'İstenen düzeltme' : 'Requested change',
+          text: notice.reason,
+          tone: 'warn',
+        },
         action: {
           label: tr ? 'Başvuruyu düzelt' : 'Correct the application',
           url: `${saha}/apply`,
@@ -861,6 +1130,14 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
       const banned = notice.kind === 'banned';
       return {
         ...base,
+        tone: 'alert',
+        badge: banned
+          ? tr
+            ? 'HESAP KAPATILDI'
+            : 'ACCOUNT CLOSED'
+          : tr
+            ? 'HESAP ASKIYA ALINDI'
+            : 'ACCOUNT SUSPENDED',
         subject: tr
           ? banned
             ? 'Emanet Saha hesabınız kapatıldı'
@@ -868,29 +1145,44 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
           : banned
             ? 'Your Emanet Saha account was closed'
             : 'Your Emanet Saha account was suspended',
+        preview: tr
+          ? banned
+            ? 'Emanet Saha hesabınız kapatıldı. Onaylanmış teslimlerinizin ödemesi bundan etkilenmez.'
+            : 'Emanet Saha hesabınız askıya alındı. Onaylanmış teslimlerinizin ödemesi bundan etkilenmez.'
+          : banned
+            ? 'Your Emanet Saha account was closed. Payment for confirmed deliveries is not affected.'
+            : 'Your Emanet Saha account was suspended. Payment for confirmed deliveries is not affected.',
         paragraphs: tr
           ? [
               banned
                 ? 'Emanet Saha hesabınız kapatıldı. Yeni araç üstlenemezsiniz; üstlendiğiniz araçlar bırakıldı.'
                 : 'Emanet Saha hesabınız askıya alındı. Bu sürede araç üstlenemezsiniz; üstlendiğiniz araçlar bırakıldı.',
-              `Gerekçe: ${notice.reason}`,
               'Onaylanmış teslimlerinizin ödemesi bundan etkilenmez. Karara itiraz etmek için bu e-postayı yanıtlayın.',
             ]
           : [
               banned
                 ? 'Your Emanet Saha account was closed. You can’t claim vehicles, and the ones you held were released.'
                 : 'Your Emanet Saha account was suspended. Meanwhile you can’t claim vehicles, and the ones you held were released.',
-              `Reason: ${notice.reason}`,
               'Payment for deliveries already confirmed is not affected. To object, reply to this email.',
             ],
+        callout: {
+          label: tr ? 'Gerekçe' : 'Reason',
+          text: notice.reason,
+          tone: 'alert',
+        },
       };
     }
     case 'reinstated':
       return {
         ...base,
+        tone: 'good',
+        badge: tr ? 'HESAP ETKİN' : 'ACCOUNT ACTIVE',
         subject: tr
           ? 'Emanet Saha hesabınız yeniden etkin'
           : 'Your Emanet Saha account is active again',
+        preview: tr
+          ? 'Hesabınız yeniden etkinleştirildi. Araçları görebilir ve üstlenebilirsiniz.'
+          : 'Your account is active again. You can see and claim vehicles.',
         paragraphs: tr
           ? ['Hesabınız yeniden etkinleştirildi. Araçları görebilir ve üstlenebilirsiniz.']
           : ['Your account is active again. You can see and claim vehicles.'],
@@ -899,7 +1191,12 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
     case 'delivery_accepted':
       return {
         ...base,
+        tone: 'good',
+        badge: tr ? 'TESLİM ONAYLANDI' : 'DELIVERY CONFIRMED',
         subject: tr ? 'Tesliminiz onaylandı' : 'Your delivery was confirmed',
+        preview: tr
+          ? 'Bildirdiğiniz teslim onaylandı. Ödemeniz hazırlanıyor.'
+          : 'Your reported delivery was confirmed. Your payment is being prepared.',
         paragraphs: tr
           ? [
               'Bildirdiğiniz teslim incelendi ve onaylandı. Ödemeniz hazırlanıyor; durumunu Kazançlar sayfasında görebilirsiniz.',
@@ -913,11 +1210,15 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
     case 'delivery_refused':
       return {
         ...base,
+        tone: 'warn',
+        badge: tr ? 'TESLİM ONAYLANMADI' : 'DELIVERY NOT CONFIRMED',
         subject: tr ? 'Tesliminiz onaylanmadı' : 'Your delivery was not confirmed',
+        preview: tr
+          ? 'Bildirdiğiniz teslim onaylanmadı. Gerekçeyi aşağıda görebilirsiniz.'
+          : 'Your reported delivery was not confirmed. See the reason below.',
         paragraphs: tr
           ? [
               'Bildirdiğiniz teslim incelendi ve onaylanmadı. Bu teslim için ödeme yapılmayacak.',
-              `Gerekçe: ${notice.reason}`,
               ...(notice.strikes !== null
                 ? [
                     `Bu bildirim hesabınıza bir ihtar olarak işlendi (toplam ${String(notice.strikes)}). İhtarlar hesabın askıya alınmasına yol açabilir.`,
@@ -927,7 +1228,6 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
             ]
           : [
               'The delivery you reported was checked and not confirmed. There will be no payment for it.',
-              `Reason: ${notice.reason}`,
               ...(notice.strikes !== null
                 ? [
                     `This report was recorded as a strike on your account (${String(notice.strikes)} in total). Strikes can lead to suspension.`,
@@ -935,12 +1235,22 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
                 : []),
               'If you think the decision is wrong, reply to this email.',
             ],
+        callout: {
+          label: tr ? 'Gerekçe' : 'Reason',
+          text: notice.reason,
+          tone: 'warn',
+        },
         rows: plate(notice.plate),
       };
     case 'payout_sent':
       return {
         ...base,
+        tone: 'good',
+        badge: tr ? 'ÖDEME GÖNDERİLDİ' : 'PAYMENT SENT',
         subject: tr ? 'Ödemeniz gönderildi' : 'Your payment was sent',
+        preview: tr
+          ? 'Bir ödemeniz kayıtlı IBAN’ınıza gönderildi.'
+          : 'A payment was sent to your registered IBAN.',
         paragraphs: tr
           ? [
               'Bir ödemeniz kayıtlı IBAN’ınıza gönderildi. Bankanıza göre hesabınıza geçmesi bir iş günü sürebilir.',
@@ -953,45 +1263,58 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
     case 'requested':
       return {
         ...base,
+        tone: 'warn',
+        badge: tr ? 'BELGE VEYA BİLGİ GEREKİYOR' : 'ACTION NEEDED',
         subject: tr
           ? 'Emanet Saha: sizden bilgi veya belge bekliyoruz'
           : 'Emanet Saha: we need something from you',
+        preview: tr
+          ? `Lütfen ${String(notice.days)} gün içinde Emanet Saha’dan yanıtlayın.`
+          : `Please respond in Emanet Saha within ${String(notice.days)} days.`,
         paragraphs: tr
           ? [
               'Hesabınızla ilgili işleme devam edebilmemiz için aşağıdakilere ihtiyacımız var:',
-              ...notice.items.map((item) => `• ${item}`),
               `Lütfen ${String(notice.days)} gün içinde Emanet Saha’da “Sizden beklenenler” bölümünden yanıtlayın. Belgeleri e-postayla göndermeyin.`,
             ]
           : [
               'To go on with your account we need the following from you:',
-              ...notice.items.map((item) => `• ${item}`),
               `Please answer within ${String(notice.days)} days under “What we need from you” in Emanet Saha. Don’t send documents by email.`,
             ],
+        rows: notice.items.map((item) => ({ label: item })),
         action: { label: tr ? 'Yanıtla' : 'Answer', url: `${saha}/requests` },
       };
     case 'request_reminder':
       return {
         ...base,
+        tone: 'warn',
+        badge: tr ? 'SÜRE AZALIYOR' : 'DEADLINE APPROACHING',
         subject: tr
           ? 'Emanet Saha: bekleyen isteğimiz için süre azalıyor'
           : 'Emanet Saha: time is running out on what we asked for',
+        preview: tr
+          ? `Bekleyen isteğimizi yanıtlamanız için en fazla ${String(notice.days)} gün kaldı.`
+          : `You have ${String(notice.days)} days left to answer our request.`,
         paragraphs: tr
           ? [
               'Aşağıdakileri hâlâ bekliyoruz:',
-              ...notice.items.map((item) => `• ${item}`),
               `Yanıtlamanız için en fazla ${String(notice.days)} gün kaldı. Süre dolarsa başvurunuz ya da hesabınız bu yüzden bekletilebilir.`,
             ]
           : [
               'We are still waiting for the following:',
-              ...notice.items.map((item) => `• ${item}`),
               `You have ${String(notice.days)} days left to answer. If the time runs out, your application or account may be held for this reason.`,
             ],
+        rows: notice.items.map((item) => ({ label: item })),
         action: { label: tr ? 'Yanıtla' : 'Answer', url: `${saha}/requests` },
       };
     case 'erasure_received':
       return {
         ...base,
+        tone: 'brand',
+        badge: tr ? 'KVKK TALEBİ ALINDI' : 'PRIVACY REQUEST RECEIVED',
         subject: tr ? 'Veri silme talebiniz alındı' : 'We have your request to erase your data',
+        preview: tr
+          ? `Talebinizi en geç ${String(notice.days)} gün içinde sonuçlandırıp bildireceğiz.`
+          : `We will decide on your erasure request within ${String(notice.days)} days.`,
         paragraphs: tr
           ? [
               'Kişisel verilerinizin silinmesi talebiniz bize ulaştı.',
@@ -1006,7 +1329,12 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
     case 'erasure_done':
       return {
         ...base,
+        tone: 'good',
+        badge: tr ? 'VERİLER SİLİNDİ' : 'DATA ERASED',
         subject: tr ? 'Kişisel verileriniz silindi' : 'Your personal data was erased',
+        preview: tr
+          ? 'Talebiniz üzerine kişisel verileriniz silindi ve hesabınız kapatıldı.'
+          : 'Your personal data was erased and your account closed as requested.',
         paragraphs: tr
           ? [
               'Talebiniz üzerine Emanet Saha hesabınızdaki kişisel verileriniz silindi ve hesabınız kapatıldı.',
@@ -1022,55 +1350,83 @@ export function agentMail(locale: MailLocale, to: string, notice: AgentNotice, s
     case 'erasure_refused':
       return {
         ...base,
+        tone: 'warn',
+        badge: tr ? 'KVKK KARARI' : 'PRIVACY DECISION',
         subject: tr
           ? 'Veri silme talebiniz hakkında karar'
           : 'A decision on your request to erase your data',
+        preview: tr
+          ? 'Kişisel verilerinizin silinmesi talebiniz şu an yerine getirilemedi.'
+          : 'Your request to erase your personal data could not be carried out now.',
         paragraphs: tr
           ? [
               'Kişisel verilerinizin silinmesi talebiniz şu an yerine getirilemedi.',
-              `Gerekçe: ${notice.reason}`,
               'Karara itiraz etmek için bu e-postayı yanıtlayabilir veya Kişisel Verileri Koruma Kurulu’na şikâyette bulunabilirsiniz.',
             ]
           : [
               'Your request to have your personal data erased could not be carried out now.',
-              `Reason: ${notice.reason}`,
               'To object, reply to this email; you can also complain to the Personal Data Protection Board.',
             ],
+        callout: {
+          label: tr ? 'Gerekçe' : 'Reason',
+          text: notice.reason,
+          tone: 'warn',
+        },
         action: { label: tr ? 'Talebimi gör' : 'See my request', url: `${saha}/privacy` },
       };
     case 'iban_changed':
       return {
         ...base,
+        tone: 'alert',
+        badge: tr ? 'GÜVENLİK UYARISI' : 'SECURITY ALERT',
         subject: tr ? 'Emanet Saha: IBAN’ınız değişti' : 'Emanet Saha: your IBAN changed',
+        preview: tr
+          ? `Hesabınızdaki IBAN ${notice.masked} olarak değiştirildi.`
+          : `The IBAN on your account was changed to ${notice.masked}.`,
         paragraphs: tr
           ? [
-              `Hesabınızdaki IBAN değiştirildi. Yeni IBAN: ${notice.masked}.`,
-              'Yeni IBAN sizin adınıza olduğu doğrulanana kadar ödeme yapılmaz.',
+              'Hesabınızdaki IBAN değiştirildi. Yeni IBAN sizin adınıza olduğu doğrulanana kadar ödeme yapılmaz.',
               'Bu değişikliği siz yapmadıysanız hemen bu e-postayı yanıtlayın ve 2earl hesabınızın parolasını değiştirin.',
             ]
           : [
-              `The IBAN on your account was changed. New IBAN: ${notice.masked}.`,
-              'No payout is made until the new IBAN is confirmed to be in your name.',
+              'The IBAN on your account was changed. No payout is made until the new IBAN is confirmed to be in your name.',
               'If you didn’t make this change, reply to this email at once and change your 2earl password.',
             ],
+        callout: {
+          label: tr ? 'Yeni IBAN' : 'New IBAN',
+          text: notice.masked,
+          tone: 'alert',
+          mono: true,
+        },
         action: { label: tr ? 'Hesabımı gör' : 'See my account', url: `${saha}/account` },
         after: [SECURITY_WHY[locale]],
       };
     case 'email_changed':
       return {
         ...base,
+        tone: 'alert',
+        badge: tr ? 'GÜVENLİK UYARISI' : 'SECURITY ALERT',
         subject: tr
           ? 'Emanet Saha: e-posta adresiniz değişti'
           : 'Emanet Saha: your email address changed',
+        preview: tr
+          ? `Emanet Saha e-posta adresiniz ${notice.masked} olarak değiştirildi.`
+          : `Your Emanet Saha email address was changed to ${notice.masked}.`,
         paragraphs: tr
           ? [
-              `Emanet Saha hesabınızın e-posta adresi ${notice.masked} olarak değiştirildi. Bundan sonraki e-postalar o adrese gider.`,
+              'Emanet Saha hesabınızın e-posta adresi değiştirildi. Bundan sonraki e-postalar yeni adrese gider.',
               'Bu değişikliği siz yapmadıysanız hemen bu e-postayı yanıtlayın ve 2earl hesabınızın parolasını değiştirin.',
             ]
           : [
-              `The email address of your Emanet Saha account was changed to ${notice.masked}. Emails go there from now on.`,
+              'The email address of your Emanet Saha account was changed. Emails go to the new address from now on.',
               'If you didn’t make this change, reply to this email at once and change your 2earl password.',
             ],
+        callout: {
+          label: tr ? 'Yeni e-posta' : 'New email',
+          text: notice.masked,
+          tone: 'alert',
+          mono: true,
+        },
         action: { label: tr ? 'Hesabımı gör' : 'See my account', url: `${saha}/account` },
         after: [SECURITY_WHY[locale]],
       };
@@ -1097,7 +1453,10 @@ export function opsAlertMail(to: string, lines: string[], url: string): Mail {
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: 'alert',
+    badge: 'SİSTEM UYARISI',
     subject: `Emanet: ${String(lines.length)} konuda uyarı`,
+    preview: `Son uyarıdan bu yana ${String(lines.length)} konuda sistem uyarısı kaydedildi.`,
     paragraphs: ['Son uyarıdan bu yana kaydedilenler:'],
     rows: lines.map((label) => ({ label })),
     action: { label: 'Sistem sayfasını aç', url },
@@ -1117,13 +1476,17 @@ export function auditSealMail(
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: 'brand',
+    badge: 'HAFTALIK MÜHÜR',
     subject: `Emanet: denetim kaydı mührü (${seal.day})`,
+    preview: `Denetim kaydının haftalık mührü (${seal.day} · ${String(seal.events)} kayıt).`,
     paragraphs: [
       'Denetim kaydının haftalık mührü aşağıda. Bu e-postayı silmeyin: kayıt sonradan değiştirilirse bu değer artık tutmaz ve Sistem sayfası bunu gösterir.',
     ],
     rows: [
-      { label: `Son mühürlü gün: ${seal.day}`, note: `${String(seal.events)} kayıt` },
-      { label: seal.hash },
+      { label: 'Son mühürlü gün', note: seal.day },
+      { label: 'Kayıt sayısı', note: `${String(seal.events)} kayıt` },
+      { label: 'SHA-256 mührü', note: seal.hash, mono: true },
     ],
     action: { label: 'Sistem sayfasını aç', url },
   };
@@ -1147,15 +1510,18 @@ export function archiveOpenedMail(
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: 'alert',
+    badge: 'ARŞİV ERİŞİMİ',
     subject: 'Emanet: mühürlü arşivden bir kayıt açıldı',
+    preview: `Mühürlü arşivden bir ${what.kind === 'file' ? 'belge dosyası' : 'kayıt'} açıldı (${when}).`,
     paragraphs: [
       'Mühürlü arşivden bir kayıt açıldı. Bunu siz ya da bir yönetici yaptıysa bir işlem gerekmez; tanımadığınız bir açılışsa Merkez’de Gizlilik → Mühürlü arşiv altındaki kayda bakın ve hesabı kontrol edin.',
     ],
     rows: [
-      { label: `Ne: ${what.kind === 'file' ? 'belge dosyası' : 'kayıt'}` },
-      { label: `Kim (personel kimliği): ${what.staffId}` },
-      { label: `Ne zaman: ${when} (İstanbul)` },
-      { label: `Arşiv kaydı: ${what.archiveId}` },
+      { label: 'Tür', note: what.kind === 'file' ? 'Belge dosyası' : 'Kayıt' },
+      { label: 'Personel kimliği', note: what.staffId, mono: true },
+      { label: 'Zaman', note: `${when} (İstanbul)` },
+      { label: 'Arşiv kaydı', note: what.archiveId, mono: true },
     ],
     action: { label: 'Mühürlü arşivi aç', url },
   };
@@ -1190,7 +1556,10 @@ export function lateRequestsMail(
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: 'warn',
+    badge: 'BEKLEYEN İŞLER',
     subject: 'Emanet: sizi bekleyen görevli işleri',
+    preview: 'Görevli başvurularında ve isteklerde sizi bekleyen işler var.',
     paragraphs: [
       'Görevli başvurularında ve isteklerde sizi bekleyenler var. Görevliler listesinde “Sıra kimde” sütunu sizde olanları gösterir.',
     ],
@@ -1217,10 +1586,16 @@ export function callReplyMail(to: string, reply: 'confirmed' | 'another_time', u
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: reply === 'confirmed' ? 'good' : 'warn',
+    badge: 'GÖRÜŞME YANITI',
     subject:
       reply === 'confirmed'
         ? 'Emanet: bir başvuran görüşme saatini onayladı'
         : 'Emanet: bir başvuran başka bir görüşme saati istedi',
+    preview:
+      reply === 'confirmed'
+        ? 'Önerdiğiniz görüntülü görüşme saati onaylandı.'
+        : 'Başvuran yeni bir görüntülü görüşme saati istedi.',
     paragraphs: [
       reply === 'confirmed'
         ? 'Önerdiğiniz görüntülü görüşme saati onaylandı. Görüşmeyi o saatte yapın ve sonucu başvurunun sayfasına kaydedin.'
@@ -1242,7 +1617,10 @@ export function supportReplyMail(
         to,
         locale: 'tr',
         product,
+        tone: 'brand',
+        badge: 'DESTEK YANITI',
         subject: 'Emanet: destek talebinize yanıt verildi',
+        preview: 'Destek talebinize 2earl ekibi yanıt yazdı. Görmek için giriş yapın.',
         paragraphs: [
           'Destek talebinize 2earl ekibi yanıt yazdı. Yanıtı görmek için hesabınızla giriş yapın.',
         ],
@@ -1252,7 +1630,10 @@ export function supportReplyMail(
         to,
         locale: 'en',
         product,
+        tone: 'brand',
+        badge: 'SUPPORT REPLY',
         subject: 'Emanet: we replied to your support request',
+        preview: 'The 2earl team replied to your support request. Sign in to read it.',
         paragraphs: ['The 2earl team replied to your support request. Sign in to read the answer.'],
         action: { label: 'Read the reply', url },
       };
@@ -1268,15 +1649,20 @@ export function supportStaffMail(
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: 'brand',
+    badge: 'DESTEK',
     subject: what.fresh ? 'Emanet: yeni destek talebi' : 'Emanet: destek talebine yeni mesaj',
+    preview: what.fresh
+      ? `Yeni bir destek talebi açıldı (${what.kind === 'agent' ? 'görevli' : 'şirket'}).`
+      : `Açık bir destek talebine yeni mesaj geldi (${what.kind === 'agent' ? 'görevli' : 'şirket'}).`,
     paragraphs: [
       what.fresh
         ? 'Yeni bir destek talebi açıldı. Metni Merkez’de, Destek altında okuyun.'
         : 'Açık bir destek talebine yeni mesaj geldi. Metni Merkez’de, Destek altında okuyun.',
     ],
     rows: [
-      { label: `Kim: ${what.kind === 'agent' ? 'görevli' : 'şirket'}` },
-      { label: `Konu türü: ${what.category}` },
+      { label: 'Gönderen', note: what.kind === 'agent' ? 'Görevli' : 'Şirket' },
+      { label: 'Konu türü', note: what.category },
     ],
     action: { label: 'Destek kutusunu aç', url },
   };
@@ -1301,11 +1687,17 @@ export function invitationRequestStaffMail(
     to,
     locale: 'tr',
     product: 'Merkez',
+    tone: 'brand',
+    badge: 'DAVET İSTEĞİ',
     subject: `Emanet: ${company} davet istiyor`,
+    preview: `${company} (${KIND_TR[kind] ?? kind}) Emanet’e davet edilmek istiyor.`,
     paragraphs: [
       'Bir kurum Emanet’e davet edilmek istiyor. Başvuranın bilgileri ve mesajı Merkez’de, Katılım → Davet istekleri altında.',
     ],
-    rows: [{ label: `Kurum: ${company}` }, { label: `Tür: ${KIND_TR[kind] ?? kind}` }],
+    rows: [
+      { label: 'Kurum', note: company },
+      { label: 'Tür', note: KIND_TR[kind] ?? kind },
+    ],
     action: { label: 'İsteği aç', url },
   };
 }
@@ -1322,7 +1714,10 @@ export function invitationRequestReceiptMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'İSTEK ALINDI',
         subject: 'Emanet: davet isteğinizi aldık',
+        preview: `${company} için Emanet davet isteğinizi aldık. Ekibimiz inceleyip size yazacak.`,
         paragraphs: [
           `Sayın ${contactName},`,
           `${company} için Emanet davet isteğinizi aldık. 2earl ekibi isteğinizi inceleyip size bu adresten yazacak; gerekirse sizi arayacağız.`,
@@ -1334,7 +1729,10 @@ export function invitationRequestReceiptMail(
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'REQUEST RECEIVED',
         subject: 'Emanet: we received your request for an invitation',
+        preview: `We received your request to invite ${company} to Emanet.`,
         paragraphs: [
           `Dear ${contactName},`,
           `We received your request to invite ${company} to Emanet. The 2earl team will review it and write to you at this address; we may call you if we need more.`,
@@ -1356,7 +1754,10 @@ export function invitationRequestDeclinedMail(
         to,
         locale: 'tr',
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'DAVET İSTEĞİ',
         subject: 'Emanet: davet isteğiniz hakkında',
+        preview: `${company} için Emanet davet isteğiniz hakkında bilgilendirme.`,
         paragraphs: [
           `Sayın ${contactName},`,
           `${company} için davet isteğiniz için teşekkür ederiz. Şu an Emanet’i ${company} kurumuna sunamıyoruz.`,
@@ -1367,7 +1768,10 @@ export function invitationRequestDeclinedMail(
         to,
         locale: 'en',
         product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'INVITATION REQUEST',
         subject: 'Emanet: about your request for an invitation',
+        preview: `Update on your request to invite ${company} to Emanet.`,
         paragraphs: [
           `Dear ${contactName},`,
           `Thank you for asking us to invite ${company}. We can’t offer Emanet to ${company} at the moment.`,
