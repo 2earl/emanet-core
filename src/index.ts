@@ -52,6 +52,14 @@ import {
   type Ask,
 } from './agent-requests';
 import {
+  decidePayoutChange,
+  latestPayoutChange,
+  requestPayoutChange,
+  waitingPayoutChanges,
+  withdrawPayoutChange,
+  type PayoutChangeInput,
+} from './payout-changes';
+import {
   archiveFileStored,
   archiveHasFile,
   archiveViews,
@@ -187,6 +195,7 @@ import {
   mailer,
   maskEmail,
   maskIban,
+  payoutChangeStaffMail,
   payoutDocumentSubmittedMail,
   supportReplyMail,
   supportStaffMail,
@@ -887,6 +896,40 @@ export class FieldApi extends WorkerEntrypoint<Env> {
       }
     }
     return result;
+  }
+
+  /** The agent's latest change of IBAN or way of being paid (src/payout-changes.ts), or null. */
+  async payoutChange(agentId: string) {
+    return ok(await latestPayoutChange(this.env.DB, agentId));
+  }
+
+  /** An active agent asks for another IBAN or way of being paid; staff are mailed and decide. */
+  async requestPayoutChange(agentId: string, input: PayoutChangeInput) {
+    const result = await requestPayoutChange(this.env.DB, agentId, input, now());
+    if (result.ok) {
+      const { iban, tax_class } = result.value;
+      const what = { iban: iban === null ? null : maskIban(iban), tax: tax_class !== null };
+      await notifyAgentSecurity(this.env.DB, this.send, this.env.SAHA_ORIGIN, agentId, {
+        kind: 'payout_change_requested',
+        ...what,
+      });
+      try {
+        await this.send(
+          payoutChangeStaffMail(
+            this.env.STAFF_EMAIL,
+            what,
+            `${this.env.MERKEZ_ORIGIN}/agents/${agentId}#payout-change`,
+          ),
+        );
+      } catch {
+        // The change waits on the Today page whether or not the email went out.
+      }
+    }
+    return result;
+  }
+
+  async withdrawPayoutChange(agentId: string) {
+    return withdrawPayoutChange(this.env.DB, agentId, now());
   }
 
   /** Mails a code to the address the agent wants to prove is theirs. */
@@ -2413,6 +2456,31 @@ export class ControlApi extends WorkerEntrypoint<Env> {
 
   async verifyIban(staffId: string, agentId: string, iban: string) {
     return verifyAgentIban(this.env.DB, staffId, agentId, iban, now());
+  }
+
+  /** Agents' changes of IBAN or way of being paid that wait for staff, or one agent's. */
+  async payoutChanges(agentId: string | null = null) {
+    return ok(await waitingPayoutChanges(this.env.DB, agentId));
+  }
+
+  /** Staff approve or refuse a change; the agent is mailed whatever the agent_mail setting. */
+  async decidePayoutChange(
+    staffId: string,
+    changeId: string,
+    input: { approve: boolean; note?: string | null },
+  ) {
+    const result = await decidePayoutChange(this.env.DB, staffId, changeId, input, now());
+    if (result.ok) {
+      const { agent_id, iban, tax_class, note } = result.value;
+      await notifyAgentSecurity(this.env.DB, this.send, this.env.SAHA_ORIGIN, agent_id, {
+        kind: 'payout_change_decided',
+        approved: input.approve,
+        iban: iban === null ? null : maskIban(iban),
+        tax: tax_class !== null,
+        reason: note,
+      });
+    }
+    return result;
   }
 
   async agents(status: string | null = null) {

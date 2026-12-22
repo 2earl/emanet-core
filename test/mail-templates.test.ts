@@ -257,6 +257,21 @@ describe('Emanet Saha templates', () => {
     { kind: 'erasure_done', years: 10 },
     { kind: 'erasure_refused', reason: 'Açık uyuşmazlık mevcut' },
     { kind: 'iban_changed', masked: 'TR12 •••• 9876' },
+    { kind: 'payout_change_requested', iban: 'TR12 •••• 9876', tax: true },
+    {
+      kind: 'payout_change_decided',
+      approved: true,
+      iban: 'TR12 •••• 9876',
+      tax: false,
+      reason: null,
+    },
+    {
+      kind: 'payout_change_decided',
+      approved: false,
+      iban: null,
+      tax: true,
+      reason: 'Vergi levhası bu numaraya ait değil.',
+    },
     { kind: 'email_changed', masked: 'al•••@example.com' },
   ];
 

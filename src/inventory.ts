@@ -52,7 +52,7 @@ export const INVENTORY: readonly InventoryEntry[] = [
     categories: [
       'Kimlik: ad soyad, T.C. kimlik numarası (şifreli; tek hesap kontrolü için anahtarlı özeti), doğum yılı',
       'İletişim: e-posta, cep telefonu, adres, il',
-      'Finans: IBAN, vergi profili, vergi kimlik numarası (varsa)',
+      'Finans: IBAN, vergi profili, vergi kimlik numarası (varsa); bunlar için değişiklik talepleri ve sonuçları',
       'Hukuki işlem: sözleşme, aydınlatma ve rıza kabulleri (sürüm, metin özeti, zaman, dil)',
       'Belgeler: nüfus kaydı, yerleşim yeri belgesi, sürücü belgesi, vergi levhası, banka belgesi (ekip istediğinde)',
       'Değerlendirme: kimlik doğrulama sonuçları, ekip notları, uyarılar',
