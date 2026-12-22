@@ -165,8 +165,8 @@ export interface ProfileInput {
 }
 
 /**
- * Before activation the agent can change everything. Once active, only the phone and the IBAN;
- * a new IBAN has to be checked again before anything is paid to it.
+ * Before activation the agent can change everything. Once active, only the phone and the address;
+ * another IBAN or way of being paid is asked for and approved by staff (src/payout-changes.ts).
  */
 export async function updateProfile(
   db: D1Database,
@@ -270,15 +270,21 @@ export async function updateProfile(
   if (
     locked &&
     ((legalName !== profile.legal_name && !asked.has('legal_name')) ||
-      (city !== profile.city && !asked.has('city')) ||
-      ((input.taxProfile !== profile.tax_profile ||
-        taxRegime !== profile.tax_regime ||
-        (input.taxProfile === 'individual' ? null : vkn) !== profile.vkn) &&
-        !asked.has('tax')))
+      (city !== profile.city && !asked.has('city')))
   ) {
     return fail('profile_locked');
   }
   const ibanChanged = iban !== profile.iban;
+  if (
+    locked &&
+    (ibanChanged ||
+      input.taxProfile !== profile.tax_profile ||
+      // Profiles from before regimes hold none: that counts as their profile's first.
+      taxRegime !== regimeFor(profile.tax_profile, profile.tax_regime) ||
+      (input.taxProfile === 'individual' ? null : vkn) !== profile.vkn)
+  ) {
+    return fail('approval_needed');
+  }
   try {
     await db.batch([
       db

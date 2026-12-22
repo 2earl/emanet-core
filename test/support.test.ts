@@ -314,7 +314,7 @@ describe('saved replies', () => {
         title_en: 'Thanks',
         title_tr: 'Teşekkürler',
         audience: 'partner',
-        body: 'Merhaba,\n\nTeşekkür ederiz.\n\n2earl Destek',
+        body: 'Merhaba,\n\nTeşekkür ederiz.\n\nEmanet Destek',
       }),
     );
     const added = unwrap(await control().supportReplies());

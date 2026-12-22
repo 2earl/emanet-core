@@ -52,7 +52,7 @@ export async function exportUser(db: D1Database, userId: string): Promise<Record
     .bind(userId)
     .all();
   if (!agent) return { service: 'Emanet', agent: null, invitation_requests: requests.results };
-  const [claims, payouts] = await Promise.all([
+  const [claims, payouts, changes] = await Promise.all([
     db
       .prepare(
         'SELECT vehicle_id, state, claimed_at, closed_at, close_reason FROM claims WHERE agent_id = ? ORDER BY claimed_at',
@@ -65,12 +65,19 @@ export async function exportUser(db: D1Database, userId: string): Promise<Record
       )
       .bind(userId)
       .all(),
+    db
+      .prepare(
+        'SELECT iban, tax_profile, vkn, status, note, created_at, decided_at FROM agent_payout_changes WHERE agent_id = ? ORDER BY created_at',
+      )
+      .bind(userId)
+      .all(),
   ]);
   return {
     service: 'Emanet',
     agent,
     claims: claims.results,
     payouts: payouts.results,
+    payout_changes: changes.results,
     invitation_requests: requests.results,
   };
 }
