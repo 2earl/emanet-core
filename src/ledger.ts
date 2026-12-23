@@ -905,7 +905,7 @@ export async function recordReceipt(
 
 /**
  * An admin orders a ready payout. Below the dual-approval amount that is enough; at or above it, a
- * second, different admin must approve.
+ * second, different admin must approve. In development mode one admin does both.
  */
 export async function orderPayout(
   db: D1Database,
@@ -948,9 +948,10 @@ export async function orderPayout(
   // A second order checks the IBAN fixed by the first one still is the agent's, verified.
   if (payout.iban !== null && payout.iban !== payout.agent_iban) return fail('iban_changed');
   const settings = await readSettings(db);
+  const alone = settings.dev_mode === 1;
   // Whoever confirmed the delivery that earned this payout doesn't also order it.
-  if (payout.confirmed_by === staffId && settings.dev_mode !== 1) return fail('same_staff');
-  const needsSecond = payout.gross_kurus >= settings.dual_approval_kurus;
+  if (payout.confirmed_by === staffId && !alone) return fail('same_staff');
+  const needsSecond = payout.gross_kurus >= settings.dual_approval_kurus && !alone;
 
   if (payout.ordered_by === null) {
     const status = needsSecond ? 'ready' : 'approved';
@@ -978,14 +979,14 @@ export async function orderPayout(
     if (results[0]?.meta.changes !== 1) return fail('conflict_retry');
     return ok({ status });
   }
-  if (payout.ordered_by === staffId) return fail('second_approver_required');
+  if (payout.ordered_by === staffId && !alone) return fail('second_approver_required');
   const results = await db.batch([
     db
       .prepare(
         `UPDATE payouts SET approved_by = ?, status = 'approved', updated_at = ?
-         WHERE id = ? AND status = 'ready' AND ordered_by IS NOT NULL AND ordered_by != ?`,
+         WHERE id = ? AND status = 'ready' AND ordered_by = ?`,
       )
-      .bind(staffId, at, payoutId, staffId),
+      .bind(staffId, at, payoutId, payout.ordered_by),
     auditStatementIf(
       db,
       at,
