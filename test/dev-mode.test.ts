@@ -26,7 +26,7 @@ describe('development mode', () => {
 
     const during = await readSettings(db(), switchedOn + 60);
     expect(during).toMatchObject({ dev_mode: 1, require_signoffs: 0, require_documents: 0 });
-    // Money stays as it was: two people still approve a large payout.
+    // The limit itself stays; `orderPayout` doesn't ask for the second admin meanwhile.
     expect(during.dual_approval_kurus).toBe(before.dual_approval_kurus);
 
     // It ends by itself.

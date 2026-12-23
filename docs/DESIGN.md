@@ -806,8 +806,9 @@ notice says so. Its legal basis (art. 5/2-ç, 5/2-e) and its period are for the 
 Until there is a test environment, an owner can switch development mode on in Emanet Merkez
 (Settings → Operations, second factor fresh). `src/settings.ts` then reports `require_signoffs` and
 `require_documents` as off, and `onboarding.approve` lets the inviter approve their own invitation, so
-one person can walk a company or an agent through the whole flow. Money is untouched: IBAN checks and
-the second approver on large payouts stay. It ends by itself after twelve hours (`DEV_MODE_SECONDS`),
+one person can walk a company or an agent through the whole flow. `orderPayout` lets one admin do both
+halves of a payout too: order one whose delivery they confirmed, and approve a large one alone, also one
+they ordered before the switch (owner 2026-12-23). IBAN checks stay. It ends by itself after twelve hours (`DEV_MODE_SECONDS`),
 is only changed through `setDevMode` (the generic setting calls refuse it), and `dev_mode.on` and
 `dev_mode.off` go to the audit log. Merkez shows a banner on every page while it is on. Records made in
 that time are real records: switch it on only with test data.
@@ -915,7 +916,8 @@ cases a year) and a message. The request is tied to the login account.
   approved while a payout ordered to the old one is unsent (`payouts_in_flight`), and payouts already
   booked keep their tax treatment. `updateProfile` refuses both once active (`approval_needed`).
 - **Separate hands.** The staff member who confirmed a delivery (`payouts.confirmed_by`) can't order
-  its payout (`same_staff`), except in development mode. Large payouts still need a second admin.
+  its payout (`same_staff`), and large payouts need a second admin,
+  except in development mode (§15).
 - **One partner per tax number**, at approval (§5) and when staff edit a partner (`vkn_exists`).
 - **Security notices** to agents, whatever `agent_mail` says: when the IBAN changes (masked, to the
   verified address), when a change of IBAN or way of being paid is asked for and when it is decided,

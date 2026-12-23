@@ -354,6 +354,62 @@ describe('from delivery to payout', () => {
     }
   });
 
+  it('lets one admin order and approve a large payout in development mode only', async () => {
+    const paid = async () => {
+      const { b, agent, claim } = await deliveredScenario();
+      await addCustodyEvidence(agent, claim.id);
+      const { payout } = unwrap(await confirmDelivery(db(), 'staff-1', claim.id, T0 + 4 * HOUR));
+      const invoice = unwrap(await issueInvoice(db(), 'staff-1', b.id, T0 + DAYS(1)));
+      unwrap(
+        await recordReceipt(
+          db(),
+          'staff-1',
+          {
+            partnerId: b.id,
+            invoiceId: invoice.id,
+            amountKurus: invoice.total_kurus,
+            valueDate: '2027-01-12',
+            bankRef: `D-${invoice.id}`,
+            source: 'manual',
+          },
+          T0 + DAYS(2),
+        ),
+      );
+      return payout.id;
+    };
+    const order = (staff: string, id: string) => orderPayout(db(), staff, id, T0 + DAYS(2));
+    const now = Math.floor(Date.now() / 1000);
+    const waiting = await paid();
+    const fresh = await paid();
+    const after = await paid();
+    await writeSetting(db(), 'dual_approval_kurus', 500_000, 'staff-1', T0).run();
+    try {
+      expect(await order('staff-1', fresh)).toMatchObject({ error: 'same_staff' });
+      expect(unwrap(await order('staff-2', waiting))).toEqual({ status: 'ready' });
+      expect(await order('staff-2', waiting)).toMatchObject({ error: 'second_approver_required' });
+
+      await writeSetting(db(), 'dev_mode', 1, 'staff-1', now).run();
+      // One ordered before the switch, and one whose delivery the same admin confirmed.
+      expect(unwrap(await order('staff-2', waiting))).toEqual({ status: 'approved' });
+      expect(unwrap(await order('staff-1', fresh))).toEqual({ status: 'approved' });
+      expect(
+        await db()
+          .prepare('SELECT ordered_by, approved_by FROM payouts WHERE id = ?')
+          .bind(waiting)
+          .first(),
+      ).toEqual({ ordered_by: 'staff-2', approved_by: 'staff-2' });
+
+      // Twelve hours on it has ended by itself, and two people are needed again.
+      await writeSetting(db(), 'dev_mode', 1, 'staff-1', now - 13 * HOUR).run();
+      expect(await order('staff-1', after)).toMatchObject({ error: 'same_staff' });
+      expect(unwrap(await order('staff-2', after))).toEqual({ status: 'ready' });
+      expect(await order('staff-2', after)).toMatchObject({ error: 'second_approver_required' });
+    } finally {
+      await writeSetting(db(), 'dual_approval_kurus', 2_500_000, 'staff-1', T0).run();
+      await db().prepare(`DELETE FROM settings WHERE key = 'dev_mode'`).run();
+    }
+  });
+
   it('sends only to the IBAN fixed when ordered, and not by whoever confirmed the delivery', async () => {
     const { b, agent, claim } = await deliveredScenario();
     await addCustodyEvidence(agent, claim.id);
