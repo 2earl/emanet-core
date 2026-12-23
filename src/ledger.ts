@@ -1014,12 +1014,13 @@ export async function markPayoutSent(
   const payout = await db
     .prepare(
       `SELECT p.agent_id, p.case_id, p.net_kurus, p.status, p.iban, a.iban AS agent_iban,
-         a.iban_verified_at, p.document_kind
+         a.iban_verified_at, p.document_kind, p.document_no
        FROM payouts p JOIN agents a ON a.user_id = p.agent_id WHERE p.id = ?`,
     )
     .bind(payoutId)
     .first<{
       document_kind: DocumentKind | null;
+      document_no: string | null;
       agent_id: string;
       case_id: string;
       net_kurus: number;
@@ -1040,11 +1041,12 @@ export async function markPayoutSent(
     return fail('iban_changed');
   }
   if (!bankRef.trim()) return fail('missing_bank_ref');
-  // Paying someone without a tax registration, we issue the gider pusulası (VUK 234), dated and
-  // numbered on the day of payment: GP-<year>-<six digits>, one series a year.
+  // Paying someone without a tax registration, we issue the gider pusulası (VUK 234): GP-<year>-<six
+  // digits>, one series a year. One already prepared and sent to the agent keeps its number and
+  // date; otherwise it is numbered and dated on the day of payment.
   const year = new Date((at + 3 * 3600) * 1000).getUTCFullYear();
   const gp =
-    payout.document_kind === 'gider_pusulasi'
+    payout.document_kind === 'gider_pusulasi' && payout.document_no === null
       ? `GP-${String(year)}-${String(
           ((
             await db
@@ -1061,8 +1063,8 @@ export async function markPayoutSent(
       db
         .prepare(
           `UPDATE payouts SET status = 'sent', bank_ref = ?, updated_at = ?,
-             document_no = coalesce(?, document_no), document_at = coalesce(?, document_at),
-             document_by = coalesce(?, document_by)
+             document_no = coalesce(document_no, ?), document_at = coalesce(document_at, ?),
+             document_by = coalesce(document_by, ?)
            WHERE id = ? AND status = 'approved'`,
         )
         .bind(
@@ -1129,10 +1131,9 @@ export async function prepareGiderPusulasi(
   const row = await db
     .prepare(
       `SELECT p.agent_id, p.document_kind, p.document_no, p.document_at, p.gross_kurus,
-         p.withholding_kurus, p.net_kurus, p.status, v.plate
+         p.withholding_kurus, p.net_kurus, p.status, vp.plate
        FROM payouts p
-       LEFT JOIN cases c ON c.id = p.case_id
-       LEFT JOIN vehicles v ON v.id = c.vehicle_id
+       LEFT JOIN vehicle_plates vp ON vp.vehicle_id = p.vehicle_id AND vp.valid_to IS NULL
        WHERE p.id = ?`,
     )
     .bind(payoutId)

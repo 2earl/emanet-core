@@ -31,8 +31,9 @@ the payout's tax class, fixed when the fee is booked (`src/tax.ts`).
 - An agent's own document is required before the payout can be ordered (`agent_document_missing`).
   The agent enters its number and date in Saha, or staff do in Merkez; the GİB format is
   three characters, the year and nine digits.
-- A gider pusulası is numbered `GP-<year>-<000001>` on the day of payment; Merkez prints it with
-  the agent's name, ID number and address. e-Gider pusulası is not mandatory for 2earl as of
+- A gider pusulası is numbered `GP-<year>-<000001>` once: when staff prepare and email it, or
+  else on the day of payment. A prepared one keeps its number and date when the payment is marked as
+  sent. Merkez prints it with the agent's name, ID number and address. e-Gider pusulası is not mandatory for 2earl as of
   November 2026 (only for groups GİB notified); the paper form is signed by the agent.
 
 ## The journal
