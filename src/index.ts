@@ -286,6 +286,7 @@ import { archiveOpenedNotice, isDigestTime, lateRequestsNotice } from './staff-n
 import { claimPlate, notifyAgent, notifyAgentSecurity } from './agent-notices';
 import { purgeDeletedAccounts } from './deleted-accounts';
 import { agreementBundle, type AgreementLocale } from './agent-agreement';
+import { dues, recordTaxPayment, removeTaxPayment } from './dues';
 import { accountingMonth, accountingMonths, closeMonth } from './accounting';
 import { readiness, signOff, withdrawSignoff } from './readiness';
 import {
@@ -2567,6 +2568,19 @@ export class ControlApi extends WorkerEntrypoint<Env> {
 
   async closeMonth(staffId: string, month: string) {
     return closeMonth(this.env.DB, staffId, month, now());
+  }
+
+  /** What is owed now: taxes with their last days, and agents' fees not sent yet. */
+  async dues() {
+    return ok(await dues(this.env.DB, now()));
+  }
+
+  async recordTaxPayment(staffId: string, input: Parameters<typeof recordTaxPayment>[2]) {
+    return recordTaxPayment(this.env.DB, staffId, input, now());
+  }
+
+  async removeTaxPayment(staffId: string, tax: string, period: string) {
+    return removeTaxPayment(this.env.DB, staffId, tax, period, now());
   }
 
   /** The work waiting for staff, each queue against its service level. */

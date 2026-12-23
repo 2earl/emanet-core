@@ -116,7 +116,7 @@ export function nextWorkingDay(day: string): string {
   }
 }
 
-function nextMonth(month: string): string {
+export function nextMonth(month: string): string {
   const [y, m] = month.split('-').map(Number) as [number, number];
   return m === 12 ? `${String(y + 1)}-01` : `${String(y)}-${String(m + 1).padStart(2, '0')}`;
 }
@@ -132,6 +132,15 @@ export function muhtasarDue(month: string): string {
 /** When the month's VAT return (KDV-1) is due: the 28th of the next month (KDV 41), VUK 18 as above. */
 export function kdvDue(month: string): string {
   return nextWorkingDay(`${nextMonth(month)}-28`);
+}
+
+/**
+ * When a quarter's provisional corporate tax ('2026-Q4') is due: the 17th of the second month after
+ * it (GVK mük. 120), VUK 18 as above. The fourth quarter counts again since Law 7566 (2025).
+ */
+export function provisionalDue(quarter: string): string {
+  const last = `${quarter.slice(0, 4)}-${String(Number(quarter.slice(6)) * 3).padStart(2, '0')}`;
+  return nextWorkingDay(`${nextMonth(nextMonth(last))}-17`);
 }
 
 /**
