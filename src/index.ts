@@ -1782,7 +1782,7 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       const partner = await this.env.DB.prepare(
         `SELECT p.legal_name, p.org_id, p.billing_email, p.contact_email, o.locale
          FROM partners p LEFT JOIN onboardings o ON o.partner_id = p.id
-         WHERE p.id = ? ORDER BY o.approved_at DESC LIMIT 1`,
+         WHERE p.id = ? ORDER BY o.decided_at DESC LIMIT 1`,
       )
         .bind(partnerId)
         .first<{
@@ -1893,7 +1893,7 @@ export class ControlApi extends WorkerEntrypoint<Env> {
       if (result.value.invoice_paid && receipt.invoiceId) {
         const paidInfo = await this.env.DB.prepare(
           `SELECT p.legal_name, p.org_id, p.billing_email, p.contact_email, i.number, i.total_kurus,
-             (SELECT o.locale FROM onboardings o WHERE o.partner_id = p.id ORDER BY o.approved_at DESC LIMIT 1) AS locale
+             (SELECT o.locale FROM onboardings o WHERE o.partner_id = p.id ORDER BY o.decided_at DESC LIMIT 1) AS locale
            FROM invoices i JOIN partners p ON p.id = i.partner_id
            WHERE i.id = ?`,
         )
@@ -1925,10 +1925,9 @@ export class ControlApi extends WorkerEntrypoint<Env> {
         }
       }
       const { results: nowReady } = await this.env.DB.prepare(
-        `SELECT p.id, p.agent_id, p.document_kind, p.tax_class, p.net_kurus, v.plate
+        `SELECT p.id, p.agent_id, p.document_kind, p.tax_class, p.net_kurus, vp.plate
          FROM payouts p
-         LEFT JOIN cases c ON c.id = p.case_id
-         LEFT JOIN vehicles v ON v.id = c.vehicle_id
+         LEFT JOIN vehicle_plates vp ON vp.vehicle_id = p.vehicle_id AND vp.valid_to IS NULL
          WHERE p.status = 'ready' AND p.document_kind IN ('e_fatura', 'e_smm') AND p.document_no IS NULL`,
       ).all<{
         id: string;
