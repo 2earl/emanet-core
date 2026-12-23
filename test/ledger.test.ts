@@ -294,9 +294,12 @@ describe('from delivery to payout', () => {
     expect(sent?.document_no).toMatch(/^GP-\d{4}-\d{6}$/);
     expect(sent?.document_at).toBe(T0 + DAYS(8));
     // The agent's year, for their own return: earned, withheld, on a gider pusulası.
-    const year = unwrap(await earnings(db(), agent)).years[0];
+    const own = unwrap(await earnings(db(), agent));
+    const year = own.years[0];
     expect(year).toMatchObject({ payouts: 1, gross_kurus: 750_000, withholding_kurus: 150_000 });
     expect(year?.unregistered_gross_kurus).toBe(750_000);
+    // The agent sees the same bank reference as staff.
+    expect(own.payouts[0]?.bank_ref).toBe(`PAY-${delivery.payout.id}`);
     const row = (await listPayouts(db(), null)).find(
       (p) => (p as { id: string }).id === delivery.payout.id,
     );

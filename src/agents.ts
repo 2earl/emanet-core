@@ -438,6 +438,8 @@ export interface Earnings {
     document_kind: string | null;
     document_no: string | null;
     document_at: number | null;
+    /** The bank's reference staff recorded when they sent the transfer; null until then. */
+    bank_ref: string | null;
   }[];
   /** Net amounts by state: owed but not yet paid, and paid. */
   pending_kurus: number;
@@ -465,7 +467,7 @@ export async function earnings(db: D1Database, agentId: string): Promise<Result<
     .prepare(
       `SELECT po.id, p.plate, po.gross_kurus, po.withholding_kurus, po.kdv_kurus, po.net_kurus,
          po.status, po.created_at, po.updated_at, po.tax_class, po.withholding_bp,
-         po.withholding_basis, po.document_kind, po.document_no, po.document_at
+         po.withholding_basis, po.document_kind, po.document_no, po.document_at, po.bank_ref
        FROM payouts po
        LEFT JOIN vehicle_plates p ON p.vehicle_id = po.vehicle_id AND p.valid_to IS NULL
        WHERE po.agent_id = ? ORDER BY po.created_at DESC LIMIT 200`,
