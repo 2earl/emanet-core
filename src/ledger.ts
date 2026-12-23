@@ -452,6 +452,7 @@ export async function rejectDelivery(
 export interface Invoice {
   id: string;
   partner_id: string;
+  number: string | null;
   net_kurus: number;
   kdv_kurus: number;
   /** KDV tevkifatı: the part of the VAT the buyer pays to the tax office itself. */
@@ -462,18 +463,33 @@ export interface Invoice {
   cases: string[];
 }
 
+export interface IssueInvoiceOptions {
+  number?: string | null;
+  uuid?: string | null;
+  caseIds?: string[];
+  actorKind?: 'staff' | 'partner';
+}
+
 /**
- * Invoices a partner for every delivered case not yet invoiced. The e-invoice itself is issued by
- * the GİB integrator (phase P5); its number is recorded on the invoice afterwards. Turkish law
- * wants the invoice within seven days of the service: Emanet Control lists cases nearing that.
+ * Invoices a partner for delivered cases not yet invoiced (vehicles closed on yediemin). Can be
+ * initiated by Emanet Merkez staff or by the partner itself from Emanet Kurumsal (UI or API),
+ * optionally with an e-Fatura number. Only Merkez can mark the invoice as paid via recordReceipt.
  */
 export async function issueInvoice(
   db: D1Database,
-  staffId: string,
+  actorId: string,
   partnerId: string,
   at: number,
+  options: IssueInvoiceOptions = {},
 ): Promise<Result<Invoice>> {
-  const { results: cases } = await db
+  const rawNumber = typeof options.number === 'string' ? options.number.trim().toUpperCase() : '';
+  const number = rawNumber ? rawNumber : null;
+  if (number !== null && !INVOICE_NUMBER.test(number)) return fail('invalid_invoice_number');
+  const rawUuid = typeof options.uuid === 'string' ? options.uuid.trim().toLowerCase() : '';
+  const uuid = rawUuid ? rawUuid : null;
+  if (uuid !== null && !UUID.test(uuid)) return fail('invalid_invoice_uuid');
+
+  const { results: allDelivered } = await db
     .prepare(
       `SELECT c.id, c.fee_kurus FROM cases c
        WHERE c.partner_id = ? AND c.status = 'delivered'
@@ -482,6 +498,11 @@ export async function issueInvoice(
     )
     .bind(partnerId)
     .all<{ id: string; fee_kurus: number }>();
+  const wanted = options.caseIds?.length ? new Set(options.caseIds) : null;
+  const cases = wanted ? allDelivered.filter((row) => wanted.has(row.id)) : allDelivered;
+  if (wanted && cases.length !== wanted.size) {
+    return fail('case_not_invoiceable');
+  }
   if (cases.length === 0) return fail('nothing_to_invoice');
   const settings = await readSettings(db);
   const lines = cases.map((row) => ({
@@ -504,15 +525,19 @@ export async function issueInvoice(
   const withheld = Math.round((kdv * tenths) / 10);
   const total = net + kdv - withheld;
   const id = newId();
+  const actorKind = options.actorKind ?? 'staff';
+  const createdBy = actorKind === 'partner' ? `partner:${actorId}` : actorId;
+  const auditActor =
+    actorKind === 'partner' ? `partner:${partnerId}/${actorId}` : `staff:${actorId}`;
   try {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO invoices (id, partner_id, issued_at, net_kurus, kdv_kurus, total_kurus, created_by,
-             kdv_withholding_tenths, kdv_withheld_kurus)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO invoices (id, partner_id, number, e_invoice_uuid, issued_at, net_kurus,
+             kdv_kurus, total_kurus, created_by, kdv_withholding_tenths, kdv_withheld_kurus)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, partnerId, at, net, kdv, total, staffId, tenths, withheld),
+        .bind(id, partnerId, number, uuid, at, net, kdv, total, createdBy, tenths, withheld),
       ...lines.map((line) =>
         db
           .prepare(
@@ -524,9 +549,9 @@ export async function issueInvoice(
         db,
         {
           kind: 'invoice',
-          memo: `Invoice ${id}`,
+          memo: `Invoice ${number ?? id}`,
           refId: id,
-          createdBy: staffId,
+          createdBy,
           lines: [
             { account: receivable(partnerId), debit: total },
             { account: '600', credit: net },
@@ -537,14 +562,23 @@ export async function issueInvoice(
       ),
       outboxStatement(db, at, partnerId, 'invoice.issued', {
         invoice_id: id,
+        number,
         total_kurus: total,
       }),
-      auditStatement(db, at, `staff:${staffId}`, 'invoice.issued', `invoice:${id}`, {
+      auditStatement(db, at, auditActor, 'invoice.issued', `invoice:${id}`, {
         partner: partnerId,
+        ...(number ? { number } : {}),
+        by: actorKind,
       }),
     ]);
   } catch (error) {
-    // Two staff invoicing the same partner at once: invoice_lines.case_id is unique.
+    if (
+      error instanceof Error &&
+      /UNIQUE constraint failed: invoices\.number/.test(error.message)
+    ) {
+      return fail('duplicate_invoice_number');
+    }
+    // Two actors invoicing the same partner at once: invoice_lines.case_id is unique.
     if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) {
       return fail('conflict_retry');
     }
@@ -553,6 +587,7 @@ export async function issueInvoice(
   return ok({
     id,
     partner_id: partnerId,
+    number,
     net_kurus: net,
     kdv_kurus: kdv,
     kdv_withholding_tenths: tenths,
@@ -571,10 +606,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  */
 export async function setInvoiceNumber(
   db: D1Database,
-  staffId: string,
+  actorId: string,
   invoiceId: string,
   input: { number: string; uuid?: string | null },
   at: number,
+  options: { partnerId?: string; actorKind?: 'staff' | 'partner' } = {},
 ): Promise<Result<null>> {
   const number = typeof input.number === 'string' ? input.number.trim().toUpperCase() : '';
   if (!INVOICE_NUMBER.test(number)) return fail('invalid_invoice_number');
@@ -582,17 +618,29 @@ export async function setInvoiceNumber(
     typeof input.uuid === 'string' && input.uuid.trim() ? input.uuid.trim().toLowerCase() : null;
   if (uuid !== null && !UUID.test(uuid)) return fail('invalid_invoice_uuid');
   const before = await db
-    .prepare('SELECT number, e_invoice_uuid, status FROM invoices WHERE id = ?')
+    .prepare('SELECT partner_id, number, e_invoice_uuid, status FROM invoices WHERE id = ?')
     .bind(invoiceId)
-    .first<{ number: string | null; e_invoice_uuid: string | null; status: string }>();
+    .first<{
+      partner_id: string;
+      number: string | null;
+      e_invoice_uuid: string | null;
+      status: string;
+    }>();
   if (!before) return fail('not_found');
+  if (options.partnerId && before.partner_id !== options.partnerId) return fail('not_found');
   if (before.status === 'cancelled') return fail('invoice_not_open');
+  if (options.actorKind === 'partner' && before.status !== 'issued')
+    return fail('invoice_not_open');
+  const auditActor =
+    options.actorKind === 'partner'
+      ? `partner:${before.partner_id}/${actorId}`
+      : `staff:${actorId}`;
   try {
     await db.batch([
       db
         .prepare('UPDATE invoices SET number = ?, e_invoice_uuid = ? WHERE id = ?')
         .bind(number, uuid ?? before.e_invoice_uuid, invoiceId),
-      auditStatement(db, at, `staff:${staffId}`, 'invoice.numbered', `invoice:${invoiceId}`, {
+      auditStatement(db, at, auditActor, 'invoice.numbered', `invoice:${invoiceId}`, {
         before: before.number,
         after: number,
       }),
@@ -604,6 +652,107 @@ export async function setInvoiceNumber(
     throw error;
   }
   return ok(null);
+}
+
+export interface InvoicePaymentNoticeResult {
+  id: string;
+  status: 'issued';
+  payment_notice_at: number;
+  payment_notice_ref: string;
+  payment_notice_amount_kurus: number;
+  payment_notice_value_date: string;
+  payment_notice_note: string | null;
+}
+
+/**
+ * A partner informs Emanet (via Kurumsal UI or /api/v1) that an unpaid invoice for vehicles
+ * delivered to custody has been paid. Records the notice for Merkez verification; never marks the
+ * invoice as paid — only Merkez's recordReceipt marks an invoice paid.
+ */
+export async function notifyInvoicePayment(
+  db: D1Database,
+  partnerId: string,
+  actor: string,
+  invoiceId: string,
+  input: {
+    bank_ref: string;
+    amount_kurus?: number | null;
+    value_date?: string | null;
+    note?: string | null;
+  },
+  at: number,
+): Promise<Result<InvoicePaymentNoticeResult>> {
+  const bankRef = typeof input.bank_ref === 'string' ? input.bank_ref.trim() : '';
+  if (!bankRef || bankRef.length > 100) return fail('missing_bank_ref');
+  const note =
+    typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 300) : null;
+  const inv = await db
+    .prepare(
+      `SELECT id, status, total_kurus, paid_kurus,
+         (SELECT count(*) FROM invoice_lines l JOIN cases c ON c.id = l.case_id
+          WHERE l.invoice_id = invoices.id AND c.status != 'delivered') AS non_delivered,
+         (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = invoices.id) AS line_count
+       FROM invoices WHERE id = ? AND partner_id = ?`,
+    )
+    .bind(invoiceId, partnerId)
+    .first<{
+      id: string;
+      status: string;
+      total_kurus: number;
+      paid_kurus: number;
+      non_delivered: number;
+      line_count: number;
+    }>();
+  if (!inv) return fail('not_found');
+  if (inv.status === 'paid') return fail('invoice_already_paid');
+  if (inv.status !== 'issued') return fail('invoice_not_open');
+  if (inv.line_count === 0 || inv.non_delivered > 0) return fail('invoice_not_delivered');
+
+  const remaining = Math.max(1, inv.total_kurus - inv.paid_kurus);
+  const amount =
+    input.amount_kurus === undefined || input.amount_kurus === null
+      ? remaining
+      : input.amount_kurus;
+  if (!Number.isSafeInteger(amount) || amount <= 0) return fail('invalid_amount');
+
+  const todayTurkey = new Date((at + 3 * 3600) * 1000).toISOString().slice(0, 10);
+  const valueDate =
+    typeof input.value_date === 'string' && input.value_date.trim()
+      ? input.value_date.trim()
+      : todayTurkey;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(valueDate)) return fail('invalid_value_date');
+
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE invoices SET payment_notice_at = ?, payment_notice_ref = ?,
+           payment_notice_amount_kurus = ?, payment_notice_value_date = ?,
+           payment_notice_note = ?, payment_notice_by = ?
+         WHERE id = ? AND partner_id = ? AND status = 'issued'`,
+      )
+      .bind(at, bankRef, amount, valueDate, note, actor, invoiceId, partnerId),
+    auditStatement(
+      db,
+      at,
+      `partner:${partnerId}/${actor}`,
+      'invoice.payment_notified',
+      `invoice:${invoiceId}`,
+      {
+        bank_ref: bankRef,
+        amount_kurus: amount,
+        value_date: valueDate,
+      },
+    ),
+  ]);
+  return ok({
+    id: invoiceId,
+    status: 'issued',
+    payment_notice_at: at,
+    payment_notice_ref: bankRef,
+    payment_notice_amount_kurus: amount,
+    payment_notice_value_date: valueDate,
+    payment_notice_note: note,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -734,10 +883,19 @@ export async function recordReceipt(
   }
   if (receipt.invoiceId !== undefined) {
     const after = await db
-      .prepare('SELECT status FROM invoices WHERE id = ?')
+      .prepare('SELECT status, number, total_kurus FROM invoices WHERE id = ?')
       .bind(receipt.invoiceId)
-      .first<{ status: string }>();
-    return ok({ id, invoice_paid: after?.status === 'paid' });
+      .first<{ status: string; number: string | null; total_kurus: number }>();
+    const becamePaid = after?.status === 'paid';
+    if (becamePaid) {
+      await outboxStatement(db, at, receipt.partnerId, 'invoice.paid', {
+        invoice_id: receipt.invoiceId,
+        number: after.number,
+        total_kurus: after.total_kurus,
+        bank_ref: receipt.bankRef.trim(),
+      }).run();
+    }
+    return ok({ id, invoice_paid: becamePaid });
   }
   return ok({ id, invoice_paid: paid });
 }

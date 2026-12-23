@@ -159,23 +159,68 @@ export interface PartnerInvoice {
   total_kurus: number;
   paid_kurus: number;
   status: 'issued' | 'paid' | 'cancelled';
+  created_by: string;
+  payment_notice_at: number | null;
+  payment_notice_ref: string | null;
+  payment_notice_amount_kurus: number | null;
+  payment_notice_value_date: string | null;
+  payment_notice_note: string | null;
   cases: number;
 }
 
 export async function invoices(
   db: D1Database,
   partner: Partner,
+  status?: 'issued' | 'paid' | 'cancelled' | 'unpaid' | null,
 ): Promise<Result<PartnerInvoice[]>> {
+  const wanted = status === 'unpaid' ? 'issued' : (status ?? null);
   const { results } = await db
     .prepare(
       `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.kdv_withholding_tenths,
-         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus,
-         i.status, (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
-       FROM invoices i WHERE i.partner_id = ? ORDER BY i.issued_at DESC LIMIT 500`,
+         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus, i.status, i.created_by,
+         i.payment_notice_at, i.payment_notice_ref, i.payment_notice_amount_kurus,
+         i.payment_notice_value_date, i.payment_notice_note,
+         (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
+       FROM invoices i WHERE i.partner_id = ? AND (? IS NULL OR i.status = ?)
+       ORDER BY i.issued_at DESC LIMIT 500`,
     )
-    .bind(partner.id)
+    .bind(partner.id, wanted, wanted)
     .all<PartnerInvoice>();
   return ok(results);
+}
+
+export interface PartnerUninvoicedCase {
+  case_id: string;
+  external_ref: string;
+  plate: string | null;
+  delivered_at: number | null;
+  fee_kurus: number;
+}
+
+export interface PartnerUninvoiced {
+  count: number;
+  net_kurus: number;
+  cases: PartnerUninvoicedCase[];
+}
+
+/** Delivered cases closed on yediemin for this partner that have no invoice yet. */
+export async function partnerUninvoiced(
+  db: D1Database,
+  partner: Partner,
+): Promise<Result<PartnerUninvoiced>> {
+  const { results } = await db
+    .prepare(
+      `SELECT c.id AS case_id, c.external_ref, json_extract(c.vehicle_snapshot, '$.plate') AS plate,
+         c.delivered_at, c.fee_kurus
+       FROM cases c
+       WHERE c.partner_id = ? AND c.status = 'delivered'
+         AND NOT EXISTS (SELECT 1 FROM invoice_lines l WHERE l.case_id = c.id)
+       ORDER BY c.delivered_at DESC LIMIT 500`,
+    )
+    .bind(partner.id)
+    .all<PartnerUninvoicedCase>();
+  const net = results.reduce((sum, r) => sum + r.fee_kurus, 0);
+  return ok({ count: results.length, net_kurus: net, cases: results });
 }
 
 export interface InvoiceLine {
@@ -195,8 +240,10 @@ export async function invoice(
   const head = await db
     .prepare(
       `SELECT i.id, i.number, i.issued_at, i.net_kurus, i.kdv_kurus, i.kdv_withholding_tenths,
-         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus,
-         i.status, (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
+         i.kdv_withheld_kurus, i.total_kurus, i.paid_kurus, i.status, i.created_by,
+         i.payment_notice_at, i.payment_notice_ref, i.payment_notice_amount_kurus,
+         i.payment_notice_value_date, i.payment_notice_note,
+         (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id) AS cases
        FROM invoices i WHERE i.id = ? AND i.partner_id = ?`,
     )
     .bind(invoiceId, partner.id)

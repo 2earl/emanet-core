@@ -1697,6 +1697,196 @@ export const maskEmail = (email: string) => {
 
 // ---- To staff -----------------------------------------------------------------------------------
 
+/** To a partner's billing/operations contact: a new invoice was issued for delivered vehicles. */
+export function invoiceIssuedPartnerMail(
+  locale: MailLocale,
+  to: string,
+  company: string,
+  info: {
+    number: string | null;
+    cases: number;
+    netKurus: number;
+    kdvKurus: number;
+    withheldKurus: number;
+    totalKurus: number;
+  },
+  url: string,
+): Mail {
+  const tr = locale === 'tr';
+  const rows: MailRow[] = [
+    ...(info.number
+      ? [{ label: tr ? 'e-Fatura numarası' : 'e-Invoice number', note: info.number, mono: true }]
+      : []),
+    {
+      label: tr ? 'Yediemine teslim edilen araç' : 'Vehicles delivered to custody',
+      note: String(info.cases),
+    },
+    {
+      label: tr ? 'Hizmet bedeli (KDV hariç)' : 'Service fee (before VAT)',
+      note: lira(info.netKurus, locale),
+    },
+    { label: tr ? 'KDV' : 'VAT', note: lira(info.kdvKurus, locale) },
+    ...(info.withheldKurus > 0
+      ? [
+          {
+            label: tr ? 'KDV tevkifatı' : 'VAT withheld',
+            note: `− ${lira(info.withheldKurus, locale)}`,
+          },
+        ]
+      : []),
+    {
+      label: tr ? 'Emanet’e ödenecek tutar' : 'Total payable to Emanet',
+      note: lira(info.totalKurus, locale),
+    },
+  ];
+  return tr
+    ? {
+        to,
+        locale: 'tr',
+        product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'YENİ FATURA',
+        subject: `${company}: ${lira(info.totalKurus, 'tr')} tutarında Emanet faturası oluşturuldu`,
+        preview: `${String(info.cases)} teslim edilen araç için ${lira(info.totalKurus, 'tr')} tutarında fatura oluşturuldu.`,
+        paragraphs: [
+          `${company} adına yediemine teslim edilen ${String(info.cases)} araç için yeni bir fatura oluşturuldu. Ödemeyi gerçekleştirdikten sonra Emanet Kurumsal’dan (veya API üzerinden) ödeme bildirimi gönderebilirsiniz; banka kaydı doğrulandığında fatura Emanet Merkez tarafından ödendi olarak işaretlenir.`,
+        ],
+        rows,
+        action: { label: 'Faturayı görüntüle', url },
+        after: [NOTICE_WHY.tr],
+      }
+    : {
+        to,
+        locale: 'en',
+        product: 'Kurumsal',
+        tone: 'brand',
+        badge: 'NEW INVOICE',
+        subject: `${company}: Emanet invoice issued for ${lira(info.totalKurus, 'en')}`,
+        preview: `An invoice for ${lira(info.totalKurus, 'en')} covering ${String(info.cases)} delivered vehicle(s) was issued.`,
+        paragraphs: [
+          `A new invoice has been issued for ${company} covering ${String(info.cases)} vehicle(s) delivered to custody. Once paid, you can submit a payment notice in Emanet Kurumsal (or via API); Emanet Merkez marks the invoice as paid after verifying the bank receipt.`,
+        ],
+        rows,
+        action: { label: 'View invoice', url },
+        after: [NOTICE_WHY.en],
+      };
+}
+
+/** To a partner's billing/operations contact: Emanet Merkez verified payment and marked the invoice paid. */
+export function invoicePaidPartnerMail(
+  locale: MailLocale,
+  to: string,
+  company: string,
+  info: { number: string | null; totalKurus: number; bankRef: string },
+  url: string,
+): Mail {
+  const tr = locale === 'tr';
+  return tr
+    ? {
+        to,
+        locale: 'tr',
+        product: 'Kurumsal',
+        tone: 'good',
+        badge: 'FATURA ÖDENDİ',
+        subject: `${company}: faturanız ödendi olarak onaylandı${info.number ? ` (${info.number})` : ''}`,
+        preview: `${lira(info.totalKurus, 'tr')} tutarındaki ödemeniz doğrulandı ve faturanız ödendi olarak işaretlendi.`,
+        paragraphs: [
+          `${company} adına yapılan ödeme Emanet Merkez tarafından banka kayıtlarıyla doğrulandı ve faturanız “Ödendi” olarak işaretlendi.`,
+        ],
+        rows: [
+          ...(info.number ? [{ label: 'e-Fatura numarası', note: info.number, mono: true }] : []),
+          { label: 'Onaylanan tutar', note: lira(info.totalKurus, 'tr') },
+          { label: 'Banka referansı', note: info.bankRef, mono: true },
+        ],
+        action: { label: 'Faturayı aç', url },
+        after: [NOTICE_WHY.tr],
+      }
+    : {
+        to,
+        locale: 'en',
+        product: 'Kurumsal',
+        tone: 'good',
+        badge: 'INVOICE PAID',
+        subject: `${company}: your invoice is confirmed paid${info.number ? ` (${info.number})` : ''}`,
+        preview: `Your payment of ${lira(info.totalKurus, 'en')} has been verified and your invoice is marked paid.`,
+        paragraphs: [
+          `Payment for ${company} has been verified against the bank statement by Emanet Merkez and your invoice is now marked as Paid.`,
+        ],
+        rows: [
+          ...(info.number ? [{ label: 'e-Invoice number', note: info.number, mono: true }] : []),
+          { label: 'Confirmed total', note: lira(info.totalKurus, 'en') },
+          { label: 'Bank reference', note: info.bankRef, mono: true },
+        ],
+        action: { label: 'Open invoice', url },
+        after: [NOTICE_WHY.en],
+      };
+}
+
+/** For 2earl's staff: a partner company created an invoice from Kurumsal (UI or API). */
+export function invoiceCreatedStaffMail(
+  to: string,
+  info: { company: string; number: string | null; cases: number; totalKurus: number },
+  url: string,
+): Mail {
+  return {
+    to,
+    locale: 'tr',
+    product: 'Merkez',
+    tone: 'brand',
+    badge: 'KURUM FATURA OLUŞTURDU',
+    subject: `Emanet: ${info.company} yeni fatura oluşturdu (${lira(info.totalKurus, 'tr')})`,
+    preview: `${info.company}, ${String(info.cases)} teslim edilen araç için fatura oluşturdu.`,
+    paragraphs: [
+      `${info.company}, Emanet Kurumsal üzerinden yediemine teslim edilen ${String(info.cases)} araç için yeni bir fatura oluşturdu. Tahsilat gerçekleştiğinde ödemeyi Emanet Merkez’den onaylayabilirsiniz.`,
+    ],
+    rows: [
+      { label: 'Kurum', note: info.company },
+      ...(info.number ? [{ label: 'e-Fatura numarası', note: info.number, mono: true }] : []),
+      { label: 'Araç sayısı', note: String(info.cases) },
+      { label: 'Toplam tutar', note: lira(info.totalKurus, 'tr') },
+    ],
+    action: { label: 'Faturaları aç', url },
+  };
+}
+
+/** For 2earl's staff: a partner reported paying an invoice from Kurumsal (UI or API). */
+export function invoicePaymentNotifiedStaffMail(
+  to: string,
+  info: {
+    company: string;
+    number: string | null;
+    bankRef: string;
+    amountKurus: number;
+    valueDate: string;
+    note: string | null;
+  },
+  url: string,
+): Mail {
+  return {
+    to,
+    locale: 'tr',
+    product: 'Merkez',
+    tone: 'warn',
+    badge: 'ÖDEME BİLDİRİMİ',
+    subject: `Emanet: ${info.company} fatura ödemesi bildirdi (${lira(info.amountKurus, 'tr')})`,
+    preview: `${info.company} ${info.bankRef} referansıyla ${lira(info.amountKurus, 'tr')} ödeme bildirdi. Bankadan doğrulayıp Ödendi işaretleyin.`,
+    paragraphs: [
+      `${info.company}, açık bir faturası için ödeme bildirimi gönderdi. Ödemeyi banka ekstresinden doğruladıktan sonra Emanet Merkez → Para sayfasından tek tıkla “Ödendi” olarak onaylayabilirsiniz.`,
+    ],
+    ...(info.note
+      ? { callout: { label: 'Kurum notu', text: info.note, tone: 'neutral' as const } }
+      : {}),
+    rows: [
+      { label: 'Kurum', note: info.company },
+      ...(info.number ? [{ label: 'e-Fatura numarası', note: info.number, mono: true }] : []),
+      { label: 'Bildirilen tutar', note: lira(info.amountKurus, 'tr') },
+      { label: 'Valör tarihi', note: info.valueDate },
+      { label: 'Banka referansı', note: info.bankRef, mono: true },
+    ],
+    action: { label: 'Doğrula ve Ödendi işaretle', url },
+  };
+}
+
 /** For 2earl's staff: an active agent asked for another IBAN or way of being paid. */
 export function payoutChangeStaffMail(
   to: string,
