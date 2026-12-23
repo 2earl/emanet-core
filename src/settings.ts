@@ -102,6 +102,14 @@ export const SETTINGS = {
   unregistered_yearly_limit_kurus: spec('money', 'kurus', 0, 0, 1_000_000_000_00),
   /** VAT an agent registered for VAT adds to the fee on their invoice or e-SMM. */
   agent_kdv_bp: spec('money', 'bp', 2000, 0, 5000),
+  /** Corporate tax (KVK 32: 25 %), for the estimate of provisional tax (src/dues.ts). */
+  corporate_tax_bp: spec('money', 'bp', 2500, 0, 5000),
+  /**
+   * Stamp duty on each VAT return and each muhtasar ve prim hizmet return, paid with it (2026:
+   * 791.00 and 949.70 TL). The amounts change every January: update them then.
+   */
+  return_stamp_vat_kurus: spec('money', 'kurus', 79_100, 0, 100_000_000),
+  return_stamp_withholding_kurus: spec('money', 'kurus', 94_970, 0, 100_000_000),
 
   // ---- Privacy and retention ----
   /** How long the photos of a delivery, and a partner's documents, are kept (TTK 82: ten years). */

@@ -71,6 +71,25 @@ agents' documents) and payouts waiting for an agent's document. Each is a CSV.
 - Retention: books and documents five years (VUK 253), ten under the Commercial Code (TTK 82):
   Emanet keeps ten.
 
+## What is owed (Merkez, top of Muhasebe; src/dues.ts)
+
+An estimate from the journal, for every month since the first booking; the filed return decides.
+
+| Tax | Code | Amount | Last day |
+|---|---|---|---|
+| Withholding (muhtasar) | 0003 | 360 booked in the month + stamp duty on the return | 26th of the next month |
+| VAT (KDV-1) | 0015 | 391 − 191 − VAT carried in + stamp duty on the return | 28th of the next month |
+| Provisional corporate tax | 0033 | 25 % of (600 − 740) for the year so far, less earlier quarters | 17th of the second month after the quarter |
+
+- Law 7566 (Resmî Gazete, 19 December 2025) brought back the fourth quarter's provisional return.
+- Stamp duty per return is a setting (`return_stamp_vat_kurus`, `return_stamp_withholding_kurus`;
+  791.00 and 949.70 TL in 2026) and changes every January. It isn't included for provisional tax.
+- Not included, because Emanet doesn't know them: costs and input VAT booked elsewhere (so VAT and
+  provisional tax are upper bounds), social security, staff pay, stamp duty on contracts, late fees.
+- Staff mark a tax as paid with the real amount once its period is over (`tax_payments`). That is
+  not a journal entry: the accountant books it.
+- Agents' fees not sent yet are shown beside the taxes, by status.
+
 ## Open questions for the accountant
 
 1. Confirm the five withholding rates and the GVK articles, in particular 94/2-b for people not
